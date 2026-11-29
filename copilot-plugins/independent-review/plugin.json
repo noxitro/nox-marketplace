@@ -1,6 +1,6 @@
 {
   "name": "independent-review",
-  "description": "independent-reviewer agent: re-reads a change (uncommitted diff, branch diff, or a given commit or file) in a context separate from the one that wrote it. It does not take the author's account as evidence, runs the build and tests itself, and reports correctness problems with evidence. It does not edit code.",
+  "description": "実装セッションとは別の文脈で変更（未コミットの差分、ブランチ間の差分、指定されたコミットやファイル）を読み直し、実装者の説明を証拠として扱わず、ビルドとテストを実行して正しさの問題を根拠付きで報告します。コードは変更しません。",
   "version": "0.1.0",
   "author": {
     "name": "nitro",

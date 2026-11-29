@@ -5,7 +5,7 @@
     "url": "https://github.com/noxitro"
   },
   "metadata": {
-    "description": "Skills, commands and agents for Claude Code (the GitHub Copilot CLI marketplace is .github/plugin/marketplace.json).",
+    "description": "Claude Code 向けの skill・command・agent を配布するマーケットプレイスです。GitHub Copilot CLI 用は .github/plugin/marketplace.json を参照してください。",
     "version": "0.1.0"
   },
   "plugins": []

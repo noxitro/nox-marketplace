@@ -28,8 +28,8 @@ test('documentation lists both marketplaces and includes the guide and matching 
     { name: 'second', description: 'Other description' },
     { name: 'example', description: 'Copilot description' },
   ])
-  write('shared/plugin-docs/example.md', '# example\n\n## 使い方\n\nAn example.\n')
-  write('shared/plugin-docs/second.md', '# second\n\nAnother guide.\n')
+  write('shared/plugin-docs/example.md', '# example\n\n> 日本語の概要です。\n\n## 使い方\n\nAn example.\n')
+  write('shared/plugin-docs/second.md', '# second\n\n> 二番目の説明。\n\nAnother guide.\n')
   const assets = [{
     sourceFile: 'shared/skills/example/SKILL.md',
     data: { targets: ['copilot'], harness: { copilot: { plugin: 'example' } } },
@@ -45,6 +45,8 @@ test('documentation lists both marketplaces and includes the guide and matching 
   assert.match(files[0].contents, /\]\(\.\.\/\.\.\/shared\/skills\/example\/SKILL\.md\)/)
   assert.doesNotMatch(files[1].contents, /shared\/skills\/example/)
   assert.match(files[2].contents, /\[`example`\]\(example\.md\)/)
+  assert.match(files[2].contents, /\| \[`example`\]\(example\.md\).*日本語の概要です。 \|/)
+  assert.doesNotMatch(files[2].contents, /Claude description|Copilot description/)
 })
 
 test('documentation rejects missing or mismatched guides', (t) => {
@@ -54,19 +56,36 @@ test('documentation rejects missing or mismatched guides', (t) => {
   assert.throws(() => documentationFiles(root, []), /ENOENT/)
   write('shared/plugin-docs/example.md', '# wrong\n\nText\n')
   assert.throws(() => documentationFiles(root, []), /expected heading # example/)
+  write('shared/plugin-docs/example.md', '# example\n\nNo summary.\n')
+  assert.throws(() => documentationFiles(root, []), /expected a one-line summary blockquote/)
+})
+
+test('marketplace and plugin manifest descriptions are Japanese', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const hasJapanese = (text) => /[\u3040-\u30ff\u3400-\u9fff]/.test(text)
+  for (const file of ['.claude-plugin/marketplace.json', '.github/plugin/marketplace.json']) {
+    const marketplace = JSON.parse(readFileSync(join(root, file), 'utf8'))
+    assert.ok(hasJapanese(marketplace.metadata.description), `${file} metadata`)
+    for (const entry of marketplace.plugins)
+      assert.ok(hasJapanese(entry.description), `${file}: ${entry.name}`)
+  }
+  for (const name of ['code-review', 'independent-review', 'm365', 'session-export']) {
+    const manifest = JSON.parse(readFileSync(join(root, 'copilot-plugins', name, 'plugin.json'), 'utf8'))
+    assert.ok(hasJapanese(manifest.description), `copilot-plugins/${name}/plugin.json`)
+  }
 })
 
 test('build check detects stale and orphaned generated documentation', (t) => {
   const { root, write, marketplace } = fixture(t)
   marketplace('.claude-plugin/marketplace.json', [])
   marketplace('.github/plugin/marketplace.json', [{ name: 'example', description: 'Description' }])
-  write('shared/plugin-docs/example.md', '# example\n\nUsage.\n')
+  write('shared/plugin-docs/example.md', '# example\n\n> Japanese summary.\n\nUsage.\n')
   const run = (...args) => spawnSync(process.execPath, [build, ...args], {
     env: { ...process.env, TOOLKIT_ROOT: root }, encoding: 'utf8',
   })
   assert.equal(run().status, 0)
   assert.equal(run('--check').status, 0)
-  write('shared/plugin-docs/example.md', '# example\n\nUpdated usage.\n')
+  write('shared/plugin-docs/example.md', '# example\n\n> Japanese summary.\n\nUpdated usage.\n')
   assert.match(run('--check').stderr, /stale\s+docs\/plugins\/example\.md/)
   assert.equal(run().status, 0)
   assert.match(readFileSync(join(root, 'docs/plugins/example.md'), 'utf8'), /Updated usage/)
@@ -79,7 +98,7 @@ test('build and check accept CRLF checkout text while checking copied files byte
   marketplace('.claude-plugin/marketplace.json', [])
   marketplace('.github/plugin/marketplace.json', [{ name: 'example', description: 'Description' }])
   write('copilot-plugins/example/plugin.json', '{}')
-  write('shared/plugin-docs/example.md', '# example\r\n\r\nUsage.\r\n')
+  write('shared/plugin-docs/example.md', '# example\r\n\r\n> 日本語の概要。\r\n\r\nUsage.\r\n')
   write('shared/agents/example.md', '---\r\nname: example\r\ndescription: Example\r\ntargets: [copilot]\r\nharness:\r\n  copilot:\r\n    plugin: example\r\n---\r\n\r\nInstructions.\r\n')
   write('shared/extensions/example/EXTENSION.md', '---\r\nname: example\r\ndescription: Example\r\ntargets: [copilot]\r\nharness:\r\n  copilot:\r\n    plugin: example\r\n---\r\n\r\nNotes.\r\n')
   write('shared/extensions/example/extension.mjs', 'line one\r\nline two\r\n')

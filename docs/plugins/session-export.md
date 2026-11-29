@@ -4,7 +4,9 @@
 
 # session-export
 
-- **GitHub Copilot CLI**: /export and /export-usage: write the session to Markdown in the same format as Copilot CLI /export file, optionally with per-response tokens and AI credits. No model call. /export is for hosts without the built-in one (the CLI's own /export takes precedence).
+- **GitHub Copilot CLI**: /export と /export-usage でセッション記録を Markdown に出力します。使用量つきでは返答ごとのトークンと AI クレジット、役割・モデル別の集計も含めます。モデル呼び出しはありません。組み込みの /export がある Copilot CLI では、そちらが優先されます。
+
+> Copilot セッションを Markdown に書き出す拡張です。返答ごとのトークンや AI クレジットを含む使用量レポートも出力できます。
 
 ```bash
 copilot plugin install session-export@nox-marketplace

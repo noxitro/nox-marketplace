@@ -6,7 +6,7 @@
 
 | プラグイン | 対象 | 説明 |
 | --- | --- | --- |
-| [`code-review`](code-review.md) | GitHub Copilot CLI | /code-review skill: reviews the work in progress, or a PR, revision range or path, for correctness bugs and broken repository rules, in Git, Mercurial, Subversion, Perforce or Jujutsu workspaces and mixed ones. An effort level (low to max) sets how many finder subagents explore, and a verifier subagent checks each candidate before it is reported. --fix applies findings, --comment posts them to the PR. |
-| [`independent-review`](independent-review.md) | GitHub Copilot CLI | independent-reviewer agent: reviews a change in a context separate from the one that wrote it, verifies by running the build and tests itself, and reports correctness problems with evidence. Does not edit code. |
-| [`m365`](m365.md) | GitHub Copilot CLI | /m365: ask Microsoft 365 Copilot from the session through UI Automation, with the conversation so far, response profiles (fixed instructions, JSON answers) and text files attached; /m365-raw sends the question alone. No model call on the Copilot CLI side. Windows only. |
-| [`session-export`](session-export.md) | GitHub Copilot CLI | /export and /export-usage: write the session to Markdown in the same format as Copilot CLI /export file, optionally with per-response tokens and AI credits. No model call. /export is for hosts without the built-in one (the CLI's own /export takes precedence). |
+| [`code-review`](code-review.md) | GitHub Copilot CLI | 複数の VCS に対応したコードレビュー skill。探索役が挙げた候補を検証役が確かめて報告し、必要なら指摘の適用や PR へのコメント投稿もできます。 |
+| [`independent-review`](independent-review.md) | GitHub Copilot CLI | 実装セッションとは別の文脈で差分を読み直し、ビルドとテストを実行して、根拠付きで問題を報告するレビューエージェントです。コードは変更しません。 |
+| [`m365`](m365.md) | GitHub Copilot CLI | セッションの会話やテキストファイルを添えて Microsoft 365 Copilot に質問し、返答を表示する Windows 向け拡張です。 |
+| [`session-export`](session-export.md) | GitHub Copilot CLI | Copilot セッションを Markdown に書き出す拡張です。返答ごとのトークンや AI クレジットを含む使用量レポートも出力できます。 |

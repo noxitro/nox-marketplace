@@ -1,5 +1,7 @@
 # independent-review
 
+> 実装セッションとは別の文脈で差分を読み直し、ビルドとテストを実行して、根拠付きで問題を報告するレビューエージェントです。コードは変更しません。
+
 ```bash
 copilot plugin install independent-review@nox-marketplace
 ```

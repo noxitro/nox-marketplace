@@ -1,6 +1,6 @@
 {
   "name": "m365",
-  "description": "/m365 and /m365-raw: relay a question to the Microsoft 365 Copilot desktop app through UI Automation and show the reply in the session, with the conversation so far attached in compressed form. /m365 adds response profiles from m365.json (fixed instructions, JSON answers) and embedded text files. Runs as slash commands, so the Copilot CLI model is not called. Windows only.",
+  "description": "/m365 と /m365-raw で質問を Microsoft 365 Copilot のデスクトップアプリに送り、返答をセッションに表示します。会話の要約を添え、/m365 は m365.json の応答プロファイル（固定の指示や JSON 形式の回答）とテキストファイルの添付に対応します。スラッシュコマンドとして動作するため Copilot CLI のモデル呼び出しはありません。Windows 専用です。",
   "version": "0.1.0",
   "author": {
     "name": "nitro",

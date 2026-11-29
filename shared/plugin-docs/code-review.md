@@ -1,5 +1,7 @@
 # code-review
 
+> 複数の VCS に対応したコードレビュー skill。探索役が挙げた候補を検証役が確かめて報告し、必要なら指摘の適用や PR へのコメント投稿もできます。
+
 ```bash
 copilot plugin install code-review@nox-marketplace
 ```
