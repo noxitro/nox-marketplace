@@ -86,6 +86,7 @@ const BANNER = (src) =>
   `<!-- Generated file - do not edit this copy; the next build overwrites it. It is generated from ${src} in its source marketplace repository, which is not present alongside this file and must not be opened. -->`
 
 export function splitFrontmatter(text, file) {
+  text = text.replaceAll('\r\n', '\n')
   if (!text.startsWith('---')) throw new Error(`${file}: missing YAML frontmatter`)
   const end = text.indexOf('\n---', 3)
   if (end === -1) throw new Error(`${file}: unterminated YAML frontmatter`)

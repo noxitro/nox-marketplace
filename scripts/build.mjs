@@ -12,15 +12,17 @@
 //                                                      <plugin> as the Claude Code one
 //   dist/opencode/{agent,command}                      OpenCode payload, read in place through
 //                                                      OPENCODE_CONFIG_DIR
+//   docs/plugins                                      plugin guides and marketplace index
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { ROOT, emit, isDir, loadAssets, ownedDirs, validateAsset, walk } from './lib/toolkit.mjs'
+import { documentationFiles } from './lib/documentation.mjs'
 
 const check = process.argv.includes('--check')
 
 const assets = loadAssets()
-const OWNED_DIRS = ownedDirs(assets)
+const OWNED_DIRS = [...ownedDirs(assets), 'docs/plugins']
 const problems = assets.flatMap(validateAsset)
 if (problems.length) {
   console.error('Cannot build - fix these first (see `npm run validate`):')
@@ -40,6 +42,10 @@ for (const asset of assets) {
     planned.set(key, file)
   }
 }
+for (const file of documentationFiles(ROOT, assets)) {
+  if (planned.has(file.path)) throw new Error(`Output collision on ${file.path}`)
+  planned.set(file.path, file)
+}
 
 function currentFiles() {
   const found = new Map()
@@ -55,8 +61,13 @@ function bytesFor(file) {
   return file.copyFrom ? readFileSync(file.copyFrom) : Buffer.from(file.contents, 'utf8')
 }
 
+function matches(actual, file) {
+  if (file.copyFrom) return actual.equals(bytesFor(file))
+  return actual.toString('utf8').replaceAll('\r\n', '\n') === file.contents
+}
+
+const existing = currentFiles()
 if (check) {
-  const existing = currentFiles()
   const added = []
   const changed = []
   const removed = []
@@ -64,7 +75,7 @@ if (check) {
   for (const [path, file] of planned) {
     const abs = existing.get(path)
     if (!abs) added.push(path)
-    else if (!readFileSync(abs).equals(bytesFor(file))) changed.push(path)
+    else if (!matches(readFileSync(abs), file)) changed.push(path)
   }
   for (const path of existing.keys()) if (!planned.has(path)) removed.push(path)
 
@@ -79,11 +90,20 @@ if (check) {
   process.exit(0)
 }
 
+// Keep an unchanged rendered file's checkout line endings when regenerating it.
+const preserved = new Map()
+for (const [path, file] of planned) {
+  const abs = existing.get(path)
+  if (!file.copyFrom && abs) {
+    const contents = readFileSync(abs)
+    if (matches(contents, file)) preserved.set(path, contents)
+  }
+}
 for (const dir of OWNED_DIRS) rmSync(join(ROOT, dir), { recursive: true, force: true })
 for (const [path, file] of planned) {
   const abs = join(ROOT, path)
   mkdirSync(dirname(abs), { recursive: true })
-  writeFileSync(abs, bytesFor(file))
+  writeFileSync(abs, preserved.get(path) ?? bytesFor(file))
 }
 
 console.log(`Built ${planned.size} files from ${assets.length} shared assets:`)
