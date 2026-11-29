@@ -4,7 +4,9 @@
 
 # code-review
 
-- **GitHub Copilot CLI**: /code-review skill: reviews the work in progress, or a PR, revision range or path, for correctness bugs and broken repository rules, in Git, Mercurial, Subversion, Perforce or Jujutsu workspaces and mixed ones. An effort level (low to max) sets how many finder subagents explore, and a verifier subagent checks each candidate before it is reported. --fix applies findings, --comment posts them to the PR.
+- **GitHub Copilot CLI**: 作業中の差分、PR、版の範囲、パスを対象に、正しさのバグとリポジトリ規約違反をレビューします。Git・Mercurial・Subversion・Perforce・Jujutsu、および複数の VCS を併用する作業フォルダに対応します。low〜max で探索の広さを選び、探索役の候補を検証役が確かめて報告します。--fix で指摘を適用し、--comment で PR に投稿します。
+
+> 複数の VCS に対応したコードレビュー skill。探索役が挙げた候補を検証役が確かめて報告し、必要なら指摘の適用や PR へのコメント投稿もできます。
 
 ```bash
 copilot plugin install code-review@nox-marketplace

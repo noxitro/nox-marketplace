@@ -36,6 +36,8 @@ export function documentationFiles(root, assets) {
     const guide = readFileSync(join(root, source), 'utf8').replaceAll('\r\n', '\n').trim()
     const heading = `# ${name}\n`
     if (!guide.startsWith(heading)) throw new Error(`${source}: expected heading # ${name}`)
+    const summary = guide.slice(heading.length).match(/^\n> ([^\n]+)(?:\n|$)/)?.[1]
+    if (!summary) throw new Error(`${source}: expected a one-line summary blockquote after the heading`)
     const related = assets.filter((asset) =>
       claudePluginFor(asset) === name &&
       platforms.some(({ target }) => asset.data.targets?.includes(target) && !asset.data.harness?.[target]?.skip)
@@ -45,7 +47,7 @@ export function documentationFiles(root, assets) {
     const body = `${banner}\n\n[プラグイン一覧](README.md)\n\n${heading}\n${descriptions}\n\n${guide.slice(heading.length).trim()}\n\n` +
       `## 元資料\n\n[使い方の原稿](../../${source})${sources ? `、${sources}` : ''}\n`
     files.push({ path: `docs/plugins/${name}.md`, contents: body })
-    rows.push(`| [\`${name}\`](${name}.md) | ${platforms.map((p) => p.label).join('、')} | ${platforms.map((p) => text(p.description)).join('<br>')} |`)
+    rows.push(`| [\`${name}\`](${name}.md) | ${platforms.map((p) => p.label).join('、')} | ${text(summary)} |`)
   }
 
   files.push({

@@ -1,5 +1,7 @@
 # session-export
 
+> Copilot セッションを Markdown に書き出す拡張です。返答ごとのトークンや AI クレジットを含む使用量レポートも出力できます。
+
 ```bash
 copilot plugin install session-export@nox-marketplace
 ```

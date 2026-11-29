@@ -4,7 +4,9 @@
 
 # independent-review
 
-- **GitHub Copilot CLI**: independent-reviewer agent: reviews a change in a context separate from the one that wrote it, verifies by running the build and tests itself, and reports correctness problems with evidence. Does not edit code.
+- **GitHub Copilot CLI**: 実装セッションとは別の文脈で変更を読み直し、ビルドとテストを実行して、正しさの問題を根拠付きで報告するエージェントです。コードは変更しません。
+
+> 実装セッションとは別の文脈で差分を読み直し、ビルドとテストを実行して、根拠付きで問題を報告するレビューエージェントです。コードは変更しません。
 
 ```bash
 copilot plugin install independent-review@nox-marketplace
