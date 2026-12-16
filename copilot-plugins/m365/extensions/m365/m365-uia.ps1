@@ -9,6 +9,10 @@
 #   inspect   list window titles and the input boxes / buttons UI Automation can see
 #   release   undo what send did to keep the window visible while the reply is written
 #
+# newchat and send bring the window to the front. With `idleMs` in the request they first wait
+# until the keyboard and mouse have been left alone that long (see Wait-Idle), so that the
+# window does not jump in front of what the user is doing.
+#
 # Every result carries the handle of the window that was used (hwnd). A request can pass it
 # back as `target`, so that the steps of one command all act on the same window.
 #
@@ -54,6 +58,14 @@ try {
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr RemoveProp(IntPtr hWnd, string lpString);
 [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+[StructLayout(LayoutKind.Sequential)] public struct LastInput { public uint cbSize; public uint dwTime; }
+[DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LastInput plii);
+public static long IdleMilliseconds() {
+    LastInput li = new LastInput();
+    li.cbSize = (uint)Marshal.SizeOf(typeof(LastInput));
+    if (!GetLastInputInfo(ref li)) { return -1; }
+    return (long)unchecked((uint)Environment.TickCount - li.dwTime);
+}
 '@
 
     $request = [System.IO.File]::ReadAllText($RequestFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
@@ -471,7 +483,7 @@ try {
             if ($dialog) { Fail 'dialog_open' "A dialog is open in the Microsoft 365 Copilot window ($dialog). Answer it in the app, then try again. Nothing was sent." }
         }
         if (-not (Test-AppSignature $window $box)) {
-            Fail 'not_m365' "This window does not look like Microsoft 365 Copilot: nothing in it has an id matching $(Get-Pattern 'app'). Nothing was sent. Check the window with /m365 --inspect; if it is the right one, set M365_COPILOT_APP_ID (off turns this check off)."
+            Fail 'not_m365' "This window does not look like Microsoft 365 Copilot: nothing in it has an id matching $(Get-Pattern 'app'). Nothing was sent. Check the window with the UI check in the m365 screen; if it is the right one, set M365_COPILOT_APP_ID (off turns this check off)."
         }
     }
 
@@ -631,6 +643,35 @@ try {
         }
     }
 
+    # Wait until the user has left the keyboard and mouse alone for `idleMs` (the last input of
+    # the session, from GetLastInputInfo), so that bringing the window to the front does not
+    # take the keys they are typing. The caller follows the wait through `stageFile`
+    # ("waiting" while it lasts, "acting" once it is over) and ends it early through
+    # `controlFile`: "now" goes ahead at once, "cancel" stops without touching anything.
+    function Wait-Idle {
+        $idle = 0
+        $raw = Get-Option 'idleMs'
+        if ($raw) { $idle = [int64]$raw }
+        $stage = [string](Get-Option 'stageFile')
+        $control = [string](Get-Option 'controlFile')
+        $waited = $false
+        while ($idle -gt 0) {
+            $word = ''
+            if ($control -and (Test-Path -LiteralPath $control)) {
+                try { $word = ([System.IO.File]::ReadAllText($control)).Trim() } catch { }
+            }
+            if ($word -eq 'cancel') { Fail 'cancelled' 'Cancelled while waiting for the keyboard and mouse to be left alone. Nothing was sent.' }
+            if ($word -eq 'now') { break }
+            $since = [M365Uia.Native]::IdleMilliseconds()
+            if ($since -lt 0 -or $since -ge $idle) { break }
+            if (-not $waited -and $stage) { [System.IO.File]::WriteAllText($stage, 'waiting') }
+            $waited = $true
+            Start-Sleep -Milliseconds 200
+        }
+        if ($stage) { [System.IO.File]::WriteAllText($stage, 'acting') }
+        return $waited
+    }
+
     function Set-Foreground($window) {
         $hwnd = [IntPtr]$window.Current.NativeWindowHandle
         [void][M365Uia.Native]::SetForegroundWindow($hwnd)
@@ -758,6 +799,19 @@ try {
         }
         $button = Find-Named $window @($CT::Button, $CT::Hyperlink, $CT::MenuItem, $CT::ListItem) $patterns.newChat
         $pressed = $false
+        # Pressing it brings the app to the front: only once the user has paused.
+        $waitedIdle = $false
+        if ($button) {
+            $waitedIdle = Wait-Idle
+            # The page may have changed during a long wait.
+            if ($waitedIdle) {
+                if (Find-Named $window @($CT::Button) $patterns.stop) {
+                    Write-Result @{ ok = $true; newChat = $false; generating = $true; focusRestored = $true }
+                    exit 0
+                }
+                $button = Find-Named $window @($CT::Button, $CT::Hyperlink, $CT::MenuItem, $CT::ListItem) $patterns.newChat
+            }
+        }
         # Pressing a link in the app activates its window. The user is working elsewhere (in the
         # terminal, typically), so the window that was in front is put back.
         $previous = [M365Uia.Native]::GetForegroundWindow()
@@ -778,7 +832,7 @@ try {
         if (-not $prompt) { Fail 'empty_prompt' 'Nothing to send.' }
         $box = Wait-Input $window
         Assert-Page $window $box
-        if (-not $box) { Fail 'input_not_found' 'Message box not found in the Microsoft 365 Copilot window. Run /m365 --inspect and set M365_COPILOT_INPUT.' }
+        if (-not $box) { Fail 'input_not_found' 'Message box not found in the Microsoft 365 Copilot window. Run the UI check in the m365 screen and set M365_COPILOT_INPUT.' }
         # A box checked by the app id is only ever replaced by one that carries it too.
         $needId = Test-HasAppId $box
         # With a file: how long the app may take to list it, and to upload it (the send button
@@ -791,6 +845,16 @@ try {
         $leftover = ''
         $composerTouched = $false
         $sent = $false
+
+        # Everything below happens with the app in front: only once the user has paused. The
+        # window to go back to and the clipboard to put back are read after the wait, since
+        # the user may have moved on or copied something meanwhile.
+        if (Wait-Idle) {
+            $box = Wait-Input $window
+            Assert-Page $window $box
+            if (-not $box) { Fail 'input_not_found' 'Message box not found in the Microsoft 365 Copilot window. Run the UI check in the m365 screen and set M365_COPILOT_INPUT.' }
+            $needId = Test-HasAppId $box
+        }
 
         $previous = [M365Uia.Native]::GetForegroundWindow()
         # An earlier step of this command left the app in front; the window to go back to is

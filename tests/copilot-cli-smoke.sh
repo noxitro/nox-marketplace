@@ -62,7 +62,7 @@ git -C "$work/project" init -q
 
 echo "== start the interactive CLI"
 tm new-session -d -s cli -x 200 -y 100 \
-  "cd '$work/project' && '$copilot' --experimental --no-auto-update --usage-output-file '$work/usage.json'; sleep 600"
+  "cd '$work/project' && M365_COPILOT_BROWSER=0 '$copilot' --experimental --no-auto-update --usage-output-file '$work/usage.json'; sleep 600"
 
 # A new folder asks for trust before extensions load. The first choice trusts it for this run.
 end=$((SECONDS + 90))
@@ -79,18 +79,18 @@ until grep -lF 'm365/extension.mjs' "$COPILOT_HOME"/logs/*.log 2>/dev/null | xar
   sleep 1
 done
 
-echo "== /m365 --help"
-run '/m365 --help'
-# Only the usage text has this sentence; the completion list also shows "/m365-raw".
-wait_for '素の質問だけを送るときは' 30
+echo "== /m365 opens the screen"
+# The CLI has no canvas panel and the runner no browser to open (M365_COPILOT_BROWSER=0), so
+# the extension prints the screen's URL instead.
+run '/m365 smoke-test-question'
+wait_for '画面を自動で開けませんでした' 30
+url=$(screen | tr -d '\n' | grep -oE 'http://127\.0\.0\.1:[0-9]+/m365/[A-Za-z0-9_-]+/' | head -n 1)
+[[ -n "$url" ]] || fail 'no screen URL was printed'
 
-echo "== /m365 --profiles"
-run '/m365 --profiles'
-wait_for 'm365.json が見つかりません' 30
-
-echo "== /m365-raw --dry"
-run '/m365-raw --dry smoke-test-question'
-wait_for '送信する文面' 30
+echo "== the screen answers, and shows what would be sent"
+curl -fsS "$url" | grep -qF '<textarea id="question"' || fail 'the screen page did not load'
+curl -fsS -H 'Content-Type: application/json' -d '{"question":"smoke-test-question","plain":true}' "${url}api/preview" |
+  grep -qF 'smoke-test-question' || fail 'the preview did not come back'
 
 echo "== exit and read the usage report"
 run '/exit'

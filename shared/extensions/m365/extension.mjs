@@ -1,29 +1,69 @@
-// Copilot CLI extension: registers /m365 and /m365-raw, which relay a question to the
-// Microsoft 365 Copilot desktop window through UI Automation and show the reply in the
-// timeline. A slash command handler runs here, in this process; the Copilot CLI model is not
-// called.
+// Copilot extension: /m365 opens a screen (a canvas in the GitHub Copilot app, a browser page
+// elsewhere) from which questions go to the Microsoft 365 Copilot desktop window through UI
+// Automation, with a summary of the session's conversation, and the replies come back. The
+// window is brought to the front only once the user has paused at the keyboard and mouse.
+// Everything runs in this process; the Copilot model is not called.
 
-import { joinSession } from '@github/copilot-sdk/extension'
-import { createCommands } from './lib/command.mjs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { CANVAS_TITLE, COMMAND_DESCRIPTION, canvasDeclaration, createOpenCommand } from './lib/command.mjs'
 import { createDriver } from './lib/driver.mjs'
+import { createEngine } from './lib/engine.mjs'
+import { canvasOptions, hideToken, joinOptions, joinWithCanvas, loadSdk, openBrowser } from './lib/host.mjs'
 import { loadConfig } from './lib/options.mjs'
+import { createScreen } from './lib/screen.mjs'
 
+const sdk = await loadSdk((name) => import(name))
 const config = loadConfig(process.env)
-let handlers
+const uiDir = join(dirname(fileURLToPath(import.meta.url)), 'ui')
 
-const session = await joinSession({
-  commands: [
-    {
-      name: 'm365',
-      description: 'Microsoft 365 Copilot に質問を送る(m365.json のプロファイルとテキスト添付に対応。モデルは呼ばない)',
-      handler: (context) => handlers.m365(context),
-    },
-    {
-      name: 'm365-raw',
-      description: 'Microsoft 365 Copilot に質問と会話の要約だけを送る(モデルは呼ばない)',
-      handler: (context) => handlers.raw(context),
-    },
-  ],
+let session
+let declared = false
+// The engine reads the session lazily, so it can exist before joinSession returns.
+const sessionView = {
+  log: (...args) => session.log(...args),
+  getEvents: () => session.getEvents(),
+}
+let screen
+const engine = createEngine({
+  session: sessionView,
+  call: createDriver({ driver: config.driver }),
+  config,
+  onChange: (entry) => screen?.entryChanged(entry),
 })
+screen = createScreen({ engine, config, uiDir })
 
-handlers = createCommands({ session, call: createDriver({ driver: config.driver }), config })
+const commands = [
+  {
+    name: 'm365',
+    description: COMMAND_DESCRIPTION,
+    handler: createOpenCommand({ getSession: () => session, screen, declared: () => declared, browser: config.browser, openBrowser }),
+  },
+]
+
+// The canvas is declared only where the SDK can (createCanvas is experimental).
+let canvas = null
+if (typeof sdk.createCanvas === 'function') {
+  try {
+    canvas = sdk.createCanvas({
+      ...canvasDeclaration(),
+      open: async (ctx) => {
+        const { url } = await screen.ensureServer()
+        if (typeof ctx?.input?.q === 'string' && ctx.input.q.trim()) screen.prefill(ctx.input.q.trim())
+        return { title: CANVAS_TITLE, url }
+      },
+    })
+  } catch {
+    canvas = null
+  }
+}
+
+const joined = await joinWithCanvas(sdk.joinSession, joinOptions(commands), canvas ? canvasOptions(canvas) : null)
+session = joined.session
+declared = joined.canvases
+if (joined.error) {
+  session
+    .log(`m365: 画面のパネル(canvas)を用意できませんでした(${hideToken(String(joined.error?.message ?? joined.error).split('\n')[0])})。/m365 はブラウザーで開きます。`, { level: 'warning' })
+    .catch(() => {})
+}
+
