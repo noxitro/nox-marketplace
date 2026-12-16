@@ -42,6 +42,43 @@
     </details>
   </section>
 
+  <section id="save-box" class="preview" hidden aria-labelledby="save-title">
+    <form id="save-form" class="panel-form" autocomplete="off">
+      <div class="preview-head">
+        <h2 id="save-title">返答をファイルに保存</h2>
+        <button type="button" id="save-close">閉じる</button>
+      </div>
+      <p id="save-of" class="panel-of"></p>
+      <label class="field" for="save-path">保存先(作業フォルダからの相対パス)</label>
+      <input id="save-path" name="path" spellcheck="false" autocapitalize="off" placeholder="例: docs/plan.md…">
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="submit" id="save-go" class="primary">保存</button>
+      </div>
+      <p id="save-message" class="form-error" role="alert" hidden></p>
+    </form>
+  </section>
+
+  <section id="handoff-box" class="preview" hidden aria-labelledby="handoff-title">
+    <form id="handoff-form" class="panel-form" autocomplete="off">
+      <div class="preview-head">
+        <h2 id="handoff-title">GitHub Copilot に渡す</h2>
+        <button type="button" id="handoff-close">閉じる</button>
+      </div>
+      <p class="meta">このセッションへの発言として送ります。Copilot のモデルを呼ぶので、トークンを使います。セッションの記録にも残ります。</p>
+      <label class="field" for="handoff-instruction">頼むこと(空なら「次の内容を踏まえて、作業を進めてください。」)</label>
+      <textarea id="handoff-instruction" name="instruction" rows="2" placeholder="例: この方針で実装して…"></textarea>
+      <label class="field" for="handoff-text">渡す内容(要る部分だけに削ると、トークンを節約できます)</label>
+      <textarea id="handoff-text" name="text" rows="6"></textarea>
+      <div class="actions">
+        <span id="handoff-size" class="meta"></span>
+        <span class="spacer"></span>
+        <button type="submit" id="handoff-go" class="primary">渡す</button>
+      </div>
+      <p id="handoff-message" class="form-error" role="alert" hidden></p>
+    </form>
+  </section>
+
   <form id="composer" class="composer" autocomplete="off">
     <p id="notice" class="notice" hidden></p>
     <label for="question" class="visually-hidden">質問</label>

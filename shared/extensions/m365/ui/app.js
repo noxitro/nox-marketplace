@@ -197,8 +197,16 @@ function renderEntry(entry) {
     const copy = el('button', '', '返答をコピー')
     copy.type = 'button'
     copy.addEventListener('click', () => navigator.clipboard?.writeText(entry.reply).then(() => (copy.textContent = 'コピーしました'), () => {}))
-    tools.append(copy)
+    const save = el('button', '', 'ファイルに保存')
+    save.type = 'button'
+    save.addEventListener('click', () => openSave(entry))
+    const hand = el('button', '', 'Copilot に渡す')
+    hand.type = 'button'
+    hand.addEventListener('click', () => openHandoff(entry))
+    tools.append(copy, save, hand)
     parts.push(tools)
+    const did = [entry.savedTo ? `${entry.savedTo} に保存しました` : '', entry.handedOff ? 'GitHub Copilot に渡しました' : ''].filter(Boolean)
+    if (did.length) parts.push(el('p', 'reply-note', did.join('・')))
   } else {
     parts.push(el('div', 'entry-error', entry.error || stages[entry.stage] || ''))
     const tools = el('div', 'entry-tools')
@@ -297,6 +305,95 @@ async function preview() {
   }
 }
 
+// ---------------------------------------------------------------- what to do with a reply
+// These panels sit outside the thread, which is drawn again on every change of an entry.
+
+let target = null // the entry the open panel is about
+let overwrite = '' // the path the user was told exists
+
+// The question box makes room while a panel is open; what was typed in it stays.
+function showPanel(id) {
+  $(id).hidden = false
+  $('composer').hidden = true
+}
+
+function closePanels() {
+  $('composer').hidden = false
+  $('save-box').hidden = true
+  $('handoff-box').hidden = true
+  target = null
+}
+
+function panelMessage(id, message) {
+  $(id).textContent = message || ''
+  $(id).hidden = !message
+}
+
+function setOverwrite(path) {
+  overwrite = path
+  $('save-go').textContent = path ? '上書きする' : '保存'
+}
+
+function openSave(entry) {
+  closePanels()
+  target = entry.id
+  $('save-of').textContent = `「${entry.question.split('\n')[0].slice(0, 60)}」への返答`
+  $('save-path').value = entry.savedTo || ''
+  setOverwrite('')
+  panelMessage('save-message', '')
+  showPanel('save-box')
+  $('save-path').focus()
+}
+
+async function save(event) {
+  event.preventDefault()
+  const path = $('save-path').value.trim()
+  panelMessage('save-message', '')
+  $('save-go').disabled = true
+  try {
+    const result = await api('save', { id: target, path, overwrite: Boolean(overwrite) && overwrite === path })
+    if (result.exists) {
+      setOverwrite(path)
+      panelMessage('save-message', `${result.path} はすでにあります。上書きするなら「上書きする」を押してください。`)
+    } else {
+      closePanels()
+    }
+  } catch (error) {
+    panelMessage('save-message', error.message)
+  } finally {
+    $('save-go').disabled = false
+  }
+}
+
+function showHandoffSize() {
+  $('handoff-size').textContent = `${[...$('handoff-text').value].length} 文字`
+}
+
+function openHandoff(entry) {
+  closePanels()
+  target = entry.id
+  $('handoff-instruction').value = ''
+  $('handoff-text').value = entry.reply
+  showHandoffSize()
+  panelMessage('handoff-message', '')
+  showPanel('handoff-box')
+  $('handoff-instruction').focus()
+}
+
+async function handOff(event) {
+  event.preventDefault()
+  panelMessage('handoff-message', '')
+  $('handoff-go').disabled = true
+  try {
+    await api('handoff', { id: target, instruction: $('handoff-instruction').value, text: $('handoff-text').value })
+    closePanels()
+  } catch (error) {
+    panelMessage('handoff-message', error.message)
+  } finally {
+    $('handoff-go').disabled = false
+  }
+}
+
 async function inspect() {
   const out = $('inspect-out')
   out.hidden = false
@@ -321,6 +418,7 @@ async function inspect() {
 function applyPrefill(prefill) {
   if (!prefill || prefill.seq <= lastPrefill) return
   lastPrefill = prefill.seq
+  closePanels()
   const box = $('question')
   box.value = box.value.trim() ? `${box.value.replace(/\s+$/, '')}\n${prefill.text}` : prefill.text
   $('notice').textContent = prefill.notice || ''
@@ -366,6 +464,12 @@ $('question').addEventListener('keydown', (e) => {
 })
 $('preview-button').addEventListener('click', preview)
 $('preview-close').addEventListener('click', () => ($('preview').hidden = true))
+$('save-form').addEventListener('submit', save)
+$('save-path').addEventListener('input', () => setOverwrite(''))
+$('save-close').addEventListener('click', closePanels)
+$('handoff-form').addEventListener('submit', handOff)
+$('handoff-text').addEventListener('input', showHandoffSize)
+$('handoff-close').addEventListener('click', closePanels)
 $('new-chat').addEventListener('click', () => setNewChat(!newChat))
 $('file-input').addEventListener('focus', listFiles)
 $('file-input').addEventListener('keydown', (e) => {

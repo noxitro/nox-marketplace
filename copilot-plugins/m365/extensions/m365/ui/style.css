@@ -119,7 +119,7 @@ button[aria-pressed="true"] { background: var(--ask); border-color: var(--accent
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.entry-tools { display: flex; gap: 8px; }
+.entry-tools { display: flex; flex-wrap: wrap; gap: 8px; }
 .entry-tools button { font-size: 12px; padding: 2px 8px; }
 .entry-stage { color: var(--muted); font-size: 12px; }
 
@@ -161,6 +161,12 @@ button[aria-pressed="true"] { background: var(--ask); border-color: var(--accent
   font-size: 12px;
   margin: 6px 0 0;
 }
+
+#save-box, #handoff-box { max-height: 70vh; flex-shrink: 0; margin-bottom: 8px; }
+.panel-form { display: flex; flex-direction: column; gap: 6px; }
+.panel-form textarea { min-height: 48px; background: var(--bg); }
+.panel-form input { width: 100%; background: var(--bg); }
+.panel-of { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 
 .composer {
   border-top: 1px solid var(--line);

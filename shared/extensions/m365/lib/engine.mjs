@@ -1,7 +1,8 @@
 // What the m365 screen asks for: send a question to Microsoft 365 Copilot and read the reply,
 // show what would be sent, list the profiles and the files that can be attached, and check
-// the window. Nothing here calls the Copilot CLI model: it reads the session history, drives
-// the Microsoft 365 Copilot window, and reports to the screen.
+// the window. Nothing here calls the Copilot CLI model except `handOff`, which the user asks
+// for with a button: the rest reads the session history, drives the Microsoft 365 Copilot
+// window, writes replies to files, and reports to the screen.
 //
 // A question goes one of two ways:
 //
@@ -18,6 +19,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { attachmentBlock, isFile, listTextFiles, readAttachments } from './attachments.mjs'
 import { ASK_PREFIX, RAW_ASK_PREFIX, REPLY_PREFIX, composeHistoryFile, composePrompt, extractTurns, planContext } from './history.mjs'
+import { SaveError, composeHandoff, saveReply } from './handoff.mjs'
 import { normalizeRequest } from './options.mjs'
 import { configPaths, instructionBlock, loadProfiles, parseJsonReply } from './profiles.mjs'
 import { createStabilityTracker, pickReply } from './reply.mjs'
@@ -103,7 +105,7 @@ function mentions(question, base) {
 }
 
 /**
- * @param session   the joined session (`log`, `getEvents`)
+ * @param session   the joined session (`log`, `getEvents`, `send`)
  * @param call      driver function from createDriver()
  * @param config    loadConfig() result
  * @param env       environment, for where m365.json is looked for
@@ -497,6 +499,8 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
       reply: '',
       note: '',
       error: '',
+      savedTo: '',
+      handedOff: false,
       rev: 0,
     }
     entries.push(entry)
@@ -536,6 +540,46 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
     return { entry: { ...entry }, done }
   }
 
+  const answered = (id) => {
+    const entry = entries.find((e) => e.id === id)
+    if (entry?.stage !== 'done') throw new Stop('その返答が見つかりません。画面を開き直してください。')
+    return entry
+  }
+
+  /** Write a reply to a file in the working folder. { exists: true } when it would overwrite one. */
+  async function save({ id, path, overwrite } = {}) {
+    const entry = answered(id)
+    const { cwd: base } = sessionDirs(await session.getEvents(), cwd)
+    try {
+      const result = await saveReply({ base, path, reply: entry.reply, overwrite: overwrite === true })
+      if (result.saved) {
+        entry.savedTo = result.path
+        changed(entry)
+      }
+      return result
+    } catch (error) {
+      throw error instanceof SaveError ? new Stop(error.message) : error
+    }
+  }
+
+  /**
+   * Send a reply (or the part of it the user kept) to GitHub Copilot as a message of the
+   * session. This is the one thing here that uses the Copilot model.
+   */
+  async function handOff({ id, instruction, text } = {}) {
+    const entry = answered(id)
+    const body = typeof text === 'string' ? text : entry.reply
+    if (!body.trim()) throw new Stop('渡す内容が空です。')
+    try {
+      await session.send({ prompt: composeHandoff(typeof instruction === 'string' ? instruction : '', body) })
+    } catch (error) {
+      throw new Stop(`GitHub Copilot に渡せませんでした: ${error?.message ?? error}`)
+    }
+    entry.handedOff = true
+    changed(entry)
+    return { ok: true }
+  }
+
   /** Tell the driver to stop waiting for a pause: "now" goes ahead, "cancel" calls it off. */
   async function signal(word) {
     if (!control) return false
@@ -548,6 +592,8 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
     preview,
     profiles,
     files,
+    save,
+    handOff,
     inspect: async () => {
       if (busy) throw new Busy('質問を送っている間は確認できません。')
       return inspect()
