@@ -45,6 +45,9 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 /** A reason to stop that the user should read as it is. */
 export class Stop extends Error {}
 
+/** Stopped because another question is still going; the same request can work later. */
+export class Busy extends Stop {}
+
 /**
  * The session's working directory and git root, from the newest event that carries them.
  * Relative file paths and the project m365.json are resolved against these.
@@ -477,7 +480,7 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
   function ask(input) {
     const req = normalizeRequest(input)
     if (!req.question) throw new Stop('質問を入力してください。')
-    if (busy) throw new Stop('前の質問の返答を待っています。終わってから送ってください。')
+    if (busy) throw new Busy('前の質問の返答を待っています。終わってから送ってください。')
     busy = true
     pinned = 0
     const entry = {
@@ -546,7 +549,7 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
     profiles,
     files,
     inspect: async () => {
-      if (busy) throw new Stop('質問を送っている間は確認できません。')
+      if (busy) throw new Busy('質問を送っている間は確認できません。')
       return inspect()
     },
     sendNow: () => signal('now'),

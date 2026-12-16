@@ -319,7 +319,11 @@ test('the server answers only on its token path, its own host name, and JSON pos
 })
 
 test('the screen streams entries, and hands a question from /m365 to the first page that opens', async () => {
-  const w = simpleWindow()
+  // The first question stays in progress until released, so the answers below do not depend
+  // on how fast the machine is.
+  let release
+  const held = new Promise((resolve) => (release = resolve))
+  const w = simpleWindow(() => held)
   let screen
   const { engine } = engineFor(w.call)
   screen = createScreen({ engine, config: loadConfig({}), uiDir: UI_DIR })
@@ -342,7 +346,13 @@ test('the screen streams entries, and hands a question from /m365 to the first p
     const empty = await http(`${url}api/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: '' }) })
     assert.equal(empty.status, 400)
     assert.equal(JSON.parse(empty.body).error, '質問を入力してください。')
+    // Only a refusal because of the question in progress is a conflict.
+    const again = await http(`${url}api/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: 'q2' }) })
+    assert.equal(again.status, 409)
+    const inspect = await http(`${url}api/inspect`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    assert.equal(inspect.status, 409)
   } finally {
+    release()
     screen.close()
   }
 })

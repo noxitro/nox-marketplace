@@ -1,7 +1,7 @@
 // The m365 screen as the extension sees it: the server behind the page, what the page may ask
 // the engine for, and the question /m365 <question> hands over to the page.
 
-import { STAGES, Stop } from './engine.mjs'
+import { Busy, STAGES, Stop } from './engine.mjs'
 import { startServer as defaultStartServer } from './server.mjs'
 
 /**
@@ -22,7 +22,7 @@ export function createScreen({ engine, config, uiDir, startServer = defaultStart
     try {
       return await fn(body ?? {})
     } catch (error) {
-      if (error instanceof Stop) throw Object.assign(new Error(error.message), { userMessage: error.message, busy: engine.busy() })
+      if (error instanceof Stop) throw Object.assign(new Error(error.message), { userMessage: error.message, busy: error instanceof Busy })
       throw error
     }
   }
