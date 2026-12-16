@@ -104,7 +104,7 @@ test('the screen sees the wait, and "send now" ends it through the control file'
     if (request.action !== 'send') return
     options.onStage('waiting')
     // The driver reads the control file while it waits.
-    for (let i = 0; i < 50 && !seen; i++) {
+    for (let i = 0; i < 500 && !seen; i++) {
       await new Promise((r) => setTimeout(r, 10))
       seen = readFileSync(request.controlFile, 'utf8')
     }
@@ -112,7 +112,7 @@ test('the screen sees the wait, and "send now" ends it through the control file'
   })
   const { engine, changes } = engineFor(w.call)
   const { done } = engine.ask({ question: 'q' })
-  for (let i = 0; i < 100 && !changes.some((c) => c.waitingIdle); i++) await new Promise((r) => setTimeout(r, 5))
+  for (let i = 0; i < 1000 && !changes.some((c) => c.waitingIdle); i++) await new Promise((r) => setTimeout(r, 5))
   assert.ok(changes.some((c) => c.stage === 'send' && c.waitingIdle), 'the entry shows the wait')
   assert.equal(await engine.sendNow(), true)
   const entry = await done
@@ -126,15 +126,16 @@ test('the screen sees the wait, and "send now" ends it through the control file'
 test('a question called off during the wait is marked cancelled, with nothing sent', async () => {
   const w = simpleWindow(async (request) => {
     if (request.action !== 'newchat') return
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 1000; i++) {
       if (readFileSync(request.controlFile, 'utf8') === 'cancel') throw Object.assign(new Error('Cancelled'), { code: 'cancelled' })
       await new Promise((r) => setTimeout(r, 5))
     }
   })
   const { engine, logs } = engineFor(w.call)
   const { done } = engine.ask({ question: 'やめる質問' })
-  await new Promise((r) => setTimeout(r, 20))
-  await engine.cancel()
+  // The screen offers "cancel" only once the driver waits, so wait for that here too.
+  for (let i = 0; i < 1000 && !w.requests.some((r) => r.action === 'newchat'); i++) await new Promise((r) => setTimeout(r, 5))
+  assert.equal(await engine.cancel(), true)
   const entry = await done
   assert.equal(entry.stage, 'cancelled')
   assert.ok(entry.error.includes('何も送っていません'), entry.error)
@@ -156,16 +157,18 @@ test('the time limit of the driver does not run while it waits for a pause', asy
     const stageFile = join(dir, 'stage')
     writeFileSync(stageFile, '')
     const script = join(dir, 'child.mjs')
-    // Waits 1.2 s, then acts for 0.2 s: within a 0.8 s limit only if the wait does not count.
+    // Waits 2 s, then acts for 0.7 s: within a 2 s limit only if the wait does not count. The
+    // stage is looked at every 0.25 s, so each has to last clearly longer than that; the rest
+    // of the limit is room for a slow start of the child.
     writeFileSync(
       script,
       `import { writeFileSync } from 'node:fs'
 const f = process.argv[2]
 writeFileSync(f, 'waiting')
-setTimeout(() => { writeFileSync(f, 'acting'); setTimeout(() => process.exit(0), 200) }, 1200)`
+setTimeout(() => { writeFileSync(f, 'acting'); setTimeout(() => process.exit(0), 700) }, 2000)`
     )
     const stages = []
-    const waited = await runProcess(process.execPath, [script, stageFile], 800, { stageFile, onStage: (s) => stages.push(s) })
+    const waited = await runProcess(process.execPath, [script, stageFile], 2000, { stageFile, onStage: (s) => stages.push(s) })
     assert.equal(waited.error, null)
     assert.deepEqual(stages, ['waiting', 'acting'])
 
