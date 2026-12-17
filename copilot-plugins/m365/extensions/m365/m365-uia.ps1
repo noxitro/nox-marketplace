@@ -94,8 +94,10 @@ public static long IdleMilliseconds() {
 
     # Other windows ("GitHub Copilot", the terminal, browser tabs) also carry "Copilot" in
     # their titles, so the default pattern matches whole titles only. The optional process
-    # pattern tells apart windows whose titles are the same. Every match is returned: with
-    # more than one, nothing is sent, because the prompt must not go to a guess.
+    # pattern tells apart windows whose titles are the same. The screen of this extension can
+    # have such a title too (the Copilot CLI shows a canvas in a window of its own), and is
+    # never the target: see Test-HostWindow and Test-OwnScreen. Every other match is returned:
+    # with more than one, nothing is sent, because the prompt must not go to a guess.
     function Get-Candidates {
         $found = New-Object System.Collections.Generic.List[object]
         $wanted = Get-Pattern 'process'
@@ -104,12 +106,78 @@ public static long IdleMilliseconds() {
                 $name = $w.Current.Name
                 if (-not ($name -and ($name -match $patterns.window))) { continue }
                 $process = ''
-                try { $process = (Get-Process -Id $w.Current.ProcessId -ErrorAction Stop).ProcessName } catch { }
+                $path = ''
+                try {
+                    $owner = Get-Process -Id $w.Current.ProcessId -ErrorAction Stop
+                    $process = $owner.ProcessName
+                    $path = [string]$owner.Path
+                } catch { }
                 if ($wanted -and ($process -notmatch $wanted)) { continue }
+                if (Test-HostWindow $path) { continue }
                 $found.Add(@{ element = $w; label = "$name ($process)" })
             } catch { }
         }
-        return ,$found
+        # The tree of a web view can be empty at the first look. That matters only when there
+        # is a choice to make: give the pages a moment to show their addresses.
+        $until = (Get-Date).AddSeconds(3)
+        while ($true) {
+            $rest = New-Object System.Collections.Generic.List[object]
+            $unknown = $false
+            foreach ($c in $found) {
+                $urls = Get-PageUrls $c.element
+                if (Test-OwnScreen $urls) { continue }
+                if ($urls.Count -eq 0) { $unknown = $true }
+                $rest.Add($c)
+            }
+            if ($rest.Count -lt 2 -or -not $unknown -or (Get-Date) -ge $until) { return ,$rest }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+
+    # The programs this script runs under (the Copilot CLI or app, the terminal): a window of
+    # one of them is not Microsoft 365 Copilot. Told by the path of the program, so that it
+    # also holds for a minimised window, which shows no page, and for another running copy.
+    $script:hostPaths = $null
+    function Test-HostWindow([string]$path) {
+        if (-not $path) { return $false }
+        if ($null -eq $script:hostPaths) {
+            $script:hostPaths = @()
+            try {
+                $all = @{}
+                foreach ($p in (Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, ExecutablePath, CreationDate -ErrorAction Stop)) { $all[[int]$p.ProcessId] = $p }
+                $child = $all[[int]$PID]
+                for ($depth = 0; $child -and $depth -lt 32; $depth++) {
+                    $parent = $all[[int]$child.ParentProcessId]
+                    # A parent that started later only got the id of one that has ended.
+                    if (-not $parent -or $parent.CreationDate -gt $child.CreationDate) { break }
+                    if ($parent.ExecutablePath) { $script:hostPaths += [string]$parent.ExecutablePath }
+                    $child = $parent
+                }
+            } catch { }
+        }
+        return ($script:hostPaths -contains $path)
+    }
+
+    # The addresses of the pages a window shows.
+    function Get-PageUrls($window) {
+        $urls = New-Object System.Collections.Generic.List[string]
+        try {
+            foreach ($doc in (Find-ByType $window $CT::Document)) {
+                try {
+                    $vp = $null
+                    if ($doc.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $vp.Current.Value) { $urls.Add($vp.Current.Value) }
+                } catch { }
+            }
+        } catch { }
+        return ,$urls
+    }
+
+    # Whether one of them is the screen of this extension (lib/server.mjs), of any version and
+    # in any window: a canvas, or a browser window without tabs.
+    $OwnScreen = '^http://127\.0\.0\.1:\d+/m365/'
+    function Test-OwnScreen($urls) {
+        foreach ($url in $urls) { if ($url -match $OwnScreen) { return $true } }
+        return $false
     }
 
     function Find-ByType($root, $type) {

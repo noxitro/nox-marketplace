@@ -1,5 +1,5 @@
-// /m365: open the screen, in the canvas panel where the host has one (the same panel comes to
-// the front when it is already open), else in the default browser. `/m365 <question>` puts the
+// /m365: open the screen, as a canvas where the host has them (a panel in the GitHub Copilot
+// app, a window of its own in the Copilot CLI; the same one comes to the front when it is open), else in the default browser. `/m365 <question>` puts the
 // question in the screen's question box; it is sent from there. The command itself sends
 // nothing and calls no model.
 
