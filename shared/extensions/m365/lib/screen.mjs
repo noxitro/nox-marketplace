@@ -2,6 +2,7 @@
 // the engine for, and the question /m365 <question> hands over to the page.
 
 import { Busy, STAGES, Stop } from './engine.mjs'
+import { openM365 as defaultOpenM365 } from './host.mjs'
 import { startServer as defaultStartServer } from './server.mjs'
 
 /**
@@ -9,8 +10,9 @@ import { startServer as defaultStartServer } from './server.mjs'
  * @param config       loadConfig() result (defaults the page starts with)
  * @param uiDir        folder of the page
  * @param startServer  injectable for tests
+ * @param openM365     opens Microsoft 365 Copilot on the web (injectable for tests)
  */
-export function createScreen({ engine, config, uiDir, startServer = defaultStartServer }) {
+export function createScreen({ engine, config, uiDir, startServer = defaultStartServer, openM365 = defaultOpenM365 }) {
   let server = null
   let starting = null
   // A question from /m365 <question> that no page has taken yet.
@@ -32,6 +34,12 @@ export function createScreen({ engine, config, uiDir, startServer = defaultStart
       const { entry } = engine.ask(body)
       return { entry }
     }),
+    // Sending by hand: the prompt for the clipboard, the reply the user brings back, calling it
+    // off, and opening Microsoft 365 Copilot in the browser (always the same page).
+    copy: guard((body) => engine.copy(body)),
+    paste: guard((body) => engine.paste(body)),
+    withdraw: guard((body) => engine.withdraw(body)),
+    open: guard(() => openM365()),
     preview: guard((body) => engine.preview(body)),
     profiles: guard(() => engine.profiles()),
     files: guard(() => engine.files()),
@@ -49,7 +57,12 @@ export function createScreen({ engine, config, uiDir, startServer = defaultStart
       entries: engine.entries(),
       busy: engine.busy(),
       stages: STAGES,
-      defaults: { noLog: Boolean(config.noLog), historyFile: Boolean(config.historyFile), idleSec: Math.round(config.idleMs / 1000) },
+      defaults: {
+        noLog: Boolean(config.noLog),
+        historyFile: Boolean(config.historyFile),
+        idleSec: Math.round(config.idleMs / 1000),
+        method: config.method === 'manual' ? 'manual' : 'auto',
+      },
       prefill,
     }
   }

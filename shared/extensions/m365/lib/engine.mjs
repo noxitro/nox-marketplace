@@ -10,9 +10,19 @@
 //   otherwise the same, plus a response profile from m365.json (fixed instructions, an
 //             optional JSON answer format) and text files embedded in the prompt
 //
-// Bringing the window to the front takes the keyboard from whatever the user is doing, so the
-// driver waits for a pause in their typing first (`config.idleMs`); the screen can end that
-// wait early (`sendNow`) or call the question off (`cancel`).
+// and is sent by one of two methods:
+//
+//   auto      `ask`: the driver types it into the desktop app and reads the reply. Bringing the
+//             window to the front takes the keyboard from whatever the user is doing, so the
+//             driver waits for a pause in their typing first (`config.idleMs`); the screen can
+//             end that wait early (`sendNow`) or call the question off (`cancel`).
+//   manual    `copy`: the prompt goes back to the screen, which puts it on the clipboard; the
+//             user sends it in Microsoft 365 Copilot in a browser and brings the reply back
+//             (`paste`) or calls it off (`withdraw`). No window is touched: the driver is not
+//             called at all.
+//
+// The two methods talk to different chats, so each keeps its own record of what its chat has
+// seen: switching between them never leaves a part of the conversation out of the summary.
 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -37,9 +47,24 @@ export const STAGES = {
   send: '送信しています',
   wait: '返答を待っています',
   receive: '返答を受信しています',
+  manual: 'M365 Copilot で送って、返答を貼ってください',
   done: '返答を受け取りました',
   failed: '送れませんでした',
   cancelled: '取り消しました',
+}
+
+const flat = (text) => text.replace(/\s+/g, ' ').trim()
+
+/**
+ * Whether `text` is the prompt rather than a reply: the clipboard still holds what was to be
+ * sent. A reply that quotes a line of the question is not taken for it.
+ */
+export function isPrompt(text, prompt) {
+  const a = flat(text)
+  const b = flat(prompt)
+  if (!b) return false
+  if (a === b) return true
+  return b.length >= 80 && a.includes(b.slice(0, 200))
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -123,6 +148,10 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
     instructed: null, // profile whose full instructions this chat has seen
     hwnd: 0, // the window that chat is in
   }
+  // The chat in the browser that questions sent by hand go to: another chat than the app's.
+  const manualChat = { started: false, lastSentId: undefined, instructed: null }
+  // The question sent by hand whose reply has not been brought back: { entry, plan, dir }.
+  let manual = null
   // The questions of this session, oldest first, as the screen shows them. In memory only.
   const entries = []
   let seq = 0
@@ -387,12 +416,14 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
     const events = await session.getEvents()
     const turns = extractTurns(events)
     const newestId = turns.length ? turns[turns.length - 1].id : undefined
+    // What the chat this question goes to has seen.
+    const known = req.method === 'manual' ? manualChat : chat
 
     if (req.plain) {
-      const fresh = req.newChat || !chat.started
+      const fresh = req.newChat || !known.started
       const mode = req.context === 'none' ? 'raw' : fresh || req.context === 'full' ? 'full' : 'delta'
       const asFile = mode !== 'raw' && req.historyFile
-      const plan = planContext(turns, { mode, lastSentId: chat.lastSentId, budget: asFile ? config.historyFileBudget : config.budget, question: req.question })
+      const plan = planContext(turns, { mode, lastSentId: known.lastSentId, budget: asFile ? config.historyFileBudget : config.budget, question: req.question })
       const historyFile = asFile ? composeHistoryFile(plan) : ''
       const prompt = composePrompt(req.question, plan, [], { attachedAs: historyFile ? HISTORY_FILE_NAME : undefined })
       const head = [fresh ? '新しいチャット' : 'いまのチャット', '指示なし']
@@ -416,21 +447,21 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
     for (const word of named.unknown) fileProblems.push(`${word}: そのファイルはありません`)
     if (fileProblems.length) throw new Stop(`添付できません。何も送っていません。\n${fileProblems.map((p) => `- ${p}`).join('\n')}`)
 
-    const fresh = req.newChat || profile?.newChat || !chat.started
+    const fresh = req.newChat || profile?.newChat || !known.started
     const contextMode = req.context !== 'delta' ? req.context : (profile?.context?.mode ?? 'delta')
     const mode = contextMode === 'none' ? 'raw' : fresh || contextMode === 'full' ? 'full' : 'delta'
     const asFile = mode !== 'raw' && req.historyFile
     const plan = planContext(turns, {
       mode,
-      lastSentId: chat.lastSentId,
+      lastSentId: known.lastSentId,
       budget: asFile ? config.historyFileBudget : (profile?.context?.maxChars ?? config.budget),
       question: text,
     })
     const historyFile = asFile ? composeHistoryFile(plan) : ''
     const key = name ? JSON.stringify([name, profile]) : null
-    const full = fresh || chat.instructed !== key
+    const full = fresh || known.instructed !== key
     // Instructions from another profile are still in this chat; say they no longer hold.
-    const replaces = !fresh && chat.instructed !== null && chat.instructed !== key
+    const replaces = !fresh && known.instructed !== null && known.instructed !== key
     const prompt = composePrompt(text, plan, [instructionBlock(name, profile, { full, replaces }), attachmentBlock(files)], {
       attachedAs: historyFile ? HISTORY_FILE_NAME : undefined,
     })
@@ -449,9 +480,12 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
       profileName: name ?? '',
       files: files.map((f) => f.path),
       json: profile?.response?.format === 'json' ? profile.response.schema : null,
-      onSent: () => (chat.instructed = key),
+      onSent: () => (known.instructed = key),
     }
   }
+
+  const BUSY_MANUAL = '手で送る質問の返答をまだ貼っていません。返答を貼るか、取り消してから送ってください。'
+
 
   /** What a question would send, without sending it (what --dry did). */
   async function preview(input) {
@@ -482,7 +516,8 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
   function ask(input) {
     const req = normalizeRequest(input)
     if (!req.question) throw new Stop('質問を入力してください。')
-    if (busy) throw new Busy('前の質問の返答を待っています。終わってから送ってください。')
+    if (busy) throw new Busy(manual ? BUSY_MANUAL : '前の質問の返答を待っています。終わってから送ってください。')
+    req.method = 'auto'
     busy = true
     pinned = 0
     const entry = {
@@ -496,6 +531,7 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
       files: [],
       // What was picked on the screen, to give back if the question does not go.
       picked: req.files,
+      method: 'auto',
       stage: 'prepare',
       waitingIdle: false,
       reply: '',
@@ -540,6 +576,105 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
       return entry
     })()
     return { entry: { ...entry }, done }
+  }
+
+  /**
+   * Prepare a question that the user sends by hand. Returns { entry, prompt }: the screen puts
+   * the prompt on the clipboard. The entry waits (stage `manual`) until the reply is pasted
+   * (`paste`) or the question is called off (`withdraw`). When the conversation goes as a
+   * file, the file is written where the user can pick it in the browser (`entry.attachByHand`).
+   * Throws Stop when it cannot be prepared; nothing is left behind then.
+   */
+  async function copy(input) {
+    const req = normalizeRequest(input)
+    if (!req.question) throw new Stop('質問を入力してください。')
+    if (busy) throw new Busy(manual ? BUSY_MANUAL : '前の質問の返答を待っています。終わってから送ってください。')
+    req.method = 'manual'
+    busy = true
+    let dir = ''
+    try {
+      const plan = await compose(req)
+      const attachByHand = []
+      if (plan.historyFile) {
+        dir = await mkdtemp(join(tmpdir(), 'm365-manual-'))
+        const file = join(dir, HISTORY_FILE_NAME)
+        await writeFile(file, plan.historyFile, 'utf8')
+        attachByHand.push(file)
+      }
+      const entry = {
+        id: ++seq,
+        at: clock.now(),
+        question: req.question,
+        plain: req.plain,
+        profile: req.plain ? '' : plan.profileName,
+        noLog: req.noLog,
+        newChat: Boolean(plan.fresh),
+        files: plan.files,
+        picked: req.files,
+        method: 'manual',
+        // Kept until the reply is back, so that the screen can copy it again.
+        prompt: plan.prompt,
+        attachByHand,
+        stage: 'manual',
+        waitingIdle: false,
+        reply: '',
+        note: '',
+        error: '',
+        savedTo: '',
+        handedOff: false,
+        rev: 0,
+      }
+      entries.push(entry)
+      manual = { entry, plan, dir }
+      changed(entry)
+      return { entry: { ...entry }, prompt: plan.prompt }
+    } catch (error) {
+      busy = false
+      if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
+  }
+
+  /** The question sent by hand that `id` names, or Stop. */
+  const awaiting = (id) => {
+    if (!manual || manual.entry.id !== id) throw new Stop('返答を待っている、手で送った質問が見つかりません。画面を開き直してください。')
+    return manual
+  }
+
+  /** End the question sent by hand: its file goes, and the next question can be asked. */
+  async function settle(stage, error = '') {
+    const { entry, dir } = manual
+    manual = null
+    busy = false
+    Object.assign(entry, { stage, error, prompt: '', attachByHand: [] })
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
+    changed(entry)
+    return { ...entry }
+  }
+
+  /** Take `text` as the reply to the question sent by hand. */
+  async function paste({ id, text } = {}) {
+    const { entry, plan } = awaiting(id)
+    const reply = typeof text === 'string' ? text.trim() : ''
+    if (!reply) throw new Stop('返答が空です。M365 Copilot の返答をコピーしてから押してください。')
+    if (isPrompt(reply, plan.prompt)) throw new Stop('貼られたのは、M365 Copilot に送る文面です。M365 Copilot の返答をコピーしてから押してください。')
+    if (plan.fresh || !manualChat.started) manualChat.instructed = null
+    manualChat.started = true
+    if (plan.mode !== 'raw') manualChat.lastSentId = plan.newestId
+    plan.onSent?.()
+    Object.assign(entry, present({ reply, note: '' }, plan.json))
+    // Later summaries read earlier exchanges from the timeline; --no-log keeps it out.
+    if (!entry.noLog) {
+      await session.log(`${plan.prefix} ${plan.question}`, { level: 'info' })
+      await session.log(`${REPLY_PREFIX}\n\n${entry.reply}${entry.note ? `\n\n${entry.note}` : ''}`, { level: 'info' })
+    }
+    return settle('done')
+  }
+
+  /** Call off the question sent by hand. */
+  async function withdraw({ id } = {}) {
+    awaiting(id)
+    return settle('cancelled', '取り消しました。M365 Copilot で送っていても、その返答はここには取り込みません。')
   }
 
   const answered = (id) => {
@@ -597,9 +732,12 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
     save,
     handOff,
     inspect: async () => {
-      if (busy) throw new Busy('質問を送っている間は確認できません。')
+      if (busy && !manual) throw new Busy('質問を送っている間は確認できません。')
       return inspect()
     },
+    copy,
+    paste,
+    withdraw,
     sendNow: () => signal('now'),
     cancel: () => signal('cancel'),
     entries: () => entries.map((e) => ({ ...e })),

@@ -2,6 +2,7 @@
 // can be declared and opened, and how to open the screen where they cannot.
 
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 // The SDK's import name. Copilot CLI 1.0.113 and later hand it out as @microsoft/copilot-sdk;
@@ -60,9 +61,42 @@ export function browserCommand(url, platform = process.platform, env = process.e
   return null
 }
 
+/** Microsoft 365 Copilot on the web: the one page the extension opens besides its own. */
+export const M365_URL = 'https://m365.cloud.microsoft/chat'
+
+/**
+ * The command that opens Microsoft 365 Copilot on the web: in Microsoft Edge where it is
+ * installed, else in the default browser. Only M365_URL, never anything the question holds.
+ * `edge` says which.
+ */
+export function m365Command(platform = process.platform, env = process.env, exists = existsSync) {
+  if (platform === 'win32') {
+    const roots = [env['ProgramFiles(x86)'], env.ProgramFiles, env.LOCALAPPDATA].filter(Boolean)
+    const edge = roots.map((root) => join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe')).find((path) => exists(path))
+    if (edge) return { cmd: edge, args: [M365_URL], edge: true }
+    return { cmd: system32('rundll32.exe', env), args: ['url.dll,FileProtocolHandler', M365_URL], edge: false }
+  }
+  if (platform === 'darwin') {
+    if (exists('/Applications/Microsoft Edge.app')) return { cmd: '/usr/bin/open', args: ['-a', 'Microsoft Edge', M365_URL], edge: true }
+    return { cmd: '/usr/bin/open', args: [M365_URL], edge: false }
+  }
+  if (platform === 'linux' || platform.endsWith('bsd')) return { cmd: 'xdg-open', args: [M365_URL], edge: false }
+  return null
+}
+
+/** Open Microsoft 365 Copilot on the web. Resolves { opened, edge }. */
+export async function openM365() {
+  const c = m365Command()
+  return { opened: await launch(c), edge: Boolean(c?.edge) }
+}
+
 /** Open `url` in the default browser, without a shell. Resolves true once it started. */
 export function openBrowser(url) {
-  const c = browserCommand(url)
+  return launch(browserCommand(url))
+}
+
+/** Start `c` ({ cmd, args }) without a shell and without waiting for it. Resolves true once it started. */
+function launch(c) {
   if (!c) return Promise.resolve(false)
   return new Promise((done) => {
     let child

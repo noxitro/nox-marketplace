@@ -2,6 +2,8 @@
 // CLI, a browser page where the host has none) from which questions go to the Microsoft 365 Copilot desktop window through UI
 // Automation, with a summary of the session's conversation, and the replies come back. The
 // window is brought to the front only once the user has paused at the keyboard and mouse.
+// Sent by hand instead, a question is copied for the user to paste into Microsoft 365 Copilot
+// in a browser, and the reply comes back the same way: no window is touched.
 // Everything runs in this process; the Copilot model is called only when the user hands a reply
 // to it with the button for that.
 

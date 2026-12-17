@@ -3,6 +3,9 @@
 /** How the conversation goes with a question: only what is new, all of it, or none. */
 export const CONTEXT_MODES = ['delta', 'full', 'none']
 
+/** How a question reaches Microsoft 365 Copilot: through the desktop app, or by the user's hand. */
+export const METHODS = ['auto', 'manual']
+
 /**
  * A request from the canvas (or a test), made safe to use: unknown fields are dropped and
  * every field has the type the sender expects.
@@ -16,6 +19,8 @@ export const CONTEXT_MODES = ['delta', 'full', 'none']
  *   context     CONTEXT_MODES
  *   historyFile attach the conversation as a file instead of putting it in the prompt
  *   noLog       keep the question and the reply out of the session record
+ *   method      METHODS: sent by the extension through the desktop app, or by the user in a
+ *               browser (only the summary depends on it: each method has its own chat)
  */
 export function normalizeRequest(input = {}) {
   const text = (v) => (typeof v === 'string' ? v : '')
@@ -28,6 +33,7 @@ export function normalizeRequest(input = {}) {
     context: CONTEXT_MODES.includes(input.context) ? input.context : 'delta',
     historyFile: input.historyFile === true,
     noLog: input.noLog === true,
+    method: METHODS.includes(input.method) ? input.method : 'auto',
   }
 }
 
@@ -86,6 +92,8 @@ export function loadConfig(env) {
     // Keep the window on top (without the keyboard focus) while the reply is written: a
     // window covered by others stops rendering, and the reply never shows up.
     keepVisible: env.M365_COPILOT_KEEP_VISIBLE !== '0',
+    // How the canvas sends at first: `manual` copies the question for the user to send in a browser.
+    method: env.M365_COPILOT_METHOD === 'manual' ? 'manual' : 'auto',
     // "Keep out of the session record" starts switched on in the canvas.
     noLog: env.M365_COPILOT_NO_LOG === '1',
     // How long the keyboard and mouse must have been left alone before the window is brought
