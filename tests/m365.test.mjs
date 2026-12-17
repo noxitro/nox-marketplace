@@ -7,10 +7,10 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { attachmentBlock, readAttachments } from '../shared/extensions/m365/lib/attachments.mjs'
-import { SEND_WITH_FILE_TIMEOUT_MS, createCommands, sessionDirs } from '../shared/extensions/m365/lib/command.mjs'
+import { SEND_WITH_FILE_TIMEOUT_MS, Stop, createEngine, sessionDirs } from '../shared/extensions/m365/lib/engine.mjs'
 import { createDriver } from '../shared/extensions/m365/lib/driver.mjs'
 import { ASK_PREFIX, RAW_ASK_PREFIX, REPLY_PREFIX, buildContext, composePrompt, extractTurns, planContext, squeeze } from '../shared/extensions/m365/lib/history.mjs'
-import { OPTIONS, loadConfig, parseArgs, runsUnderCli } from '../shared/extensions/m365/lib/options.mjs'
+import { loadConfig, normalizeRequest } from '../shared/extensions/m365/lib/options.mjs'
 import { configPaths, instructionBlock, loadProfiles, parseJsonReply } from '../shared/extensions/m365/lib/profiles.mjs'
 import { cleanReply, createStabilityTracker, extractReply, pickReply, showsPrompt } from '../shared/extensions/m365/lib/reply.mjs'
 
@@ -18,6 +18,62 @@ const here = dirname(fileURLToPath(import.meta.url))
 const user = (id, content) => ({ id, type: 'user.message', data: { content } })
 const assistant = (id, content) => ({ id, type: 'assistant.message', data: { content } })
 const info = (id, message) => ({ id, type: 'session.info', data: { infoType: 'notification', message } })
+
+/**
+ * Most tests below drive the engine with the old command line of /m365 and /m365-raw
+ * ("--new --raw question"), which is short to write. This turns such a line into the request
+ * the screen sends, runs it, and writes what the screen would show (errors, previews, check
+ * results) to session.log with `screen: true`, so a test reads one list. Replies reach
+ * session.log from the engine itself, as they do in use.
+ */
+function commandsFor({ session, call, config, env = {}, cwd = '/nowhere', clock = { now: () => Date.now(), sleep: async () => {} } }) {
+  const engine = createEngine({ session, call, config, env, cwd, clock })
+  const show = (message, level = 'info') => session.log(message, { level, screen: true })
+  const run = (plain) => async ({ args }) => {
+    let rest = String(args ?? '').trim()
+    const req = { plain, files: [] }
+    let dry = false
+    let inspect = false
+    for (;;) {
+      const m = /^--([a-z-]+)(?:\s+|$)/.exec(rest)
+      if (!m) break
+      rest = rest.slice(m[0].length)
+      const take = () => {
+        const v = /^(?:"([^"]*)"|(\S+))(?:\s+|$)/.exec(rest)
+        rest = rest.slice(v[0].length)
+        return v[1] ?? v[2]
+      }
+      if (m[1] === 'new') req.newChat = true
+      else if (m[1] === 'full') req.context = 'full'
+      else if (m[1] === 'raw' || m[1] === 'no-context') req.context = 'none'
+      else if (m[1] === 'history-file') req.historyFile = true
+      else if (m[1] === 'no-log') req.noLog = true
+      else if (m[1] === 'dry') dry = true
+      else if (m[1] === 'inspect') inspect = true
+      else if (m[1] === 'profile') req.profile = take()
+      else if (m[1] === 'file') req.files.push(take())
+      else throw new Error(`no such test flag: --${m[1]}`)
+    }
+    req.question = rest
+    try {
+      if (inspect) {
+        const r = await engine.inspect()
+        return show([r.window, ...r.facts, ...r.windows, ...r.elements].join('\n'))
+      }
+      if (dry) {
+        const p = await engine.preview(req)
+        return show(`送信する文面(${p.head.join('、')}):\n\n${p.prompt}${p.historyFile ? `\n\n${p.historyFile.text}` : ''}`)
+      }
+      const entry = await engine.ask(req).done
+      if (entry.stage !== 'done') await show(entry.error, 'error')
+      return entry
+    } catch (error) {
+      if (error instanceof Stop) return show(error.message, 'error')
+      throw error
+    }
+  }
+  return { m365: run(false), raw: run(true), engine }
+}
 
 test('extractTurns keeps the conversation and earlier /m365 exchanges, drops the rest', () => {
   const turns = extractTurns([
@@ -111,15 +167,6 @@ test('the stability tracker waits for unchanged text and the end of generation',
   assert.equal(done('こたえ', false, 11500), true)
 })
 
-test('parseArgs separates leading options from the question', () => {
-  assert.deepEqual(parseArgs('--new --dry  これは --raw ではない'), { flags: { new: true, dry: true }, question: 'これは --raw ではない' })
-  assert.deepEqual(parseArgs('  ただの質問 '), { flags: {}, question: 'ただの質問' })
-  assert.ok(parseArgs('--bogus x').error)
-  assert.ok(parseArgs('--new --raw x').error)
-  assert.equal(loadConfig({ M365_COPILOT_MAX_CHARS: 'abc' }).budget, 30000)
-  assert.equal(loadConfig({ M365_COPILOT_MAX_CHARS: '900' }).budget, 900)
-})
-
 test('the driver refuses to run off Windows unless a replacement is given', async () => {
   await assert.rejects(createDriver({ driver: '', platform: 'linux' })({ action: 'snapshot' }), { code: 'unsupported_platform' })
 })
@@ -146,7 +193,7 @@ test('/m365-raw end to end against the fake window: full context first, then onl
     let now = 0
     const clock = { now: () => now, sleep: async (ms) => void (now += ms) }
     const config = { ...loadConfig({}), driver: join(here, 'fixtures', 'fake-driver.mjs') }
-    const handler = createCommands({ session, call: createDriver({ driver: config.driver }), config, clock, env: {} }).raw
+    const handler = commandsFor({ session, call: createDriver({ driver: config.driver }), config, clock, env: {} }).raw
     const shown = () => logs.filter((l) => !l.ephemeral).map((l) => l.message)
 
     await handler({ args: '--dry 送らない質問' })
@@ -170,7 +217,8 @@ test('/m365-raw end to end against the fake window: full context first, then onl
     assert.ok(shown().at(-1).includes('受け取った会話の要約は 8 件でした。'), shown().at(-1))
 
     await handler({ args: '' })
-    assert.ok(shown().at(-1).includes('/m365-raw --new'))
+    assert.equal(logs.at(-1).message, '質問を入力してください。')
+    logs.pop()
     assert.ok(logs.every((l) => l.level !== 'error'), JSON.stringify(logs.filter((l) => l.level === 'error')))
   } finally {
     delete process.env.M365_FAKE_STATE
@@ -195,7 +243,7 @@ test('a --raw send does not count as having delivered the conversation', async (
   }
   let now = 0
   const session = { getEvents: async () => events, log: async () => {} }
-  const handler = createCommands({ session, call, config: loadConfig({}), env: {}, clock: { now: () => now, sleep: async (ms) => void (now += ms) } }).raw
+  const handler = commandsFor({ session, call, config: loadConfig({}), env: {}, clock: { now: () => now, sleep: async (ms) => void (now += ms) } }).raw
   await handler({ args: '--raw 質問だけ' })
   await handler({ args: '続きの質問' })
   assert.equal(prompts[0], '質問だけ')
@@ -216,7 +264,7 @@ test('--history-file attaches the conversation as a file and keeps it out of the
   }
   let now = 0
   const session = { getEvents: async () => events, log: async () => {} }
-  const handler = createCommands({ session, call, config: loadConfig({}), env: {}, clock: { now: () => now, sleep: async (ms) => void (now += ms) } }).raw
+  const handler = commandsFor({ session, call, config: loadConfig({}), env: {}, clock: { now: () => now, sleep: async (ms) => void (now += ms) } }).raw
   await handler({ args: '--history-file 質問' })
   assert.ok(attached.includes('前提の話'), attached)
   assert.ok(!sent[0].prompt.includes('前提の話') && sent[0].prompt.includes('chat-history.md') && sent[0].prompt.endsWith('質問'), sent[0].prompt)
@@ -240,7 +288,7 @@ test('a send with a file gets more time than the driver default; one without kee
   }
   let now = 0
   const session = { getEvents: async () => events, log: async () => {} }
-  const handler = createCommands({ session, call, config: loadConfig({}), env: {}, clock: { now: () => now, sleep: async (ms) => void (now += ms) } }).raw
+  const handler = commandsFor({ session, call, config: loadConfig({}), env: {}, clock: { now: () => now, sleep: async (ms) => void (now += ms) } }).raw
   await handler({ args: '--history-file 質問' })
   await handler({ args: '--new 質問2' })
   assert.equal(times[0], SEND_WITH_FILE_TIMEOUT_MS)
@@ -269,7 +317,7 @@ test('one failed look at the window does not lose the reply; three in a row do',
     const logs = []
     let now = 0
     const session = { getEvents: async () => [], log: async (message, options) => void logs.push({ message, ...options }) }
-    await createCommands({ session, call, config: loadConfig({}), env: {}, clock: { now: () => now, sleep: async (ms) => void (now += ms) } }).raw({ args: '--raw q' })
+    await commandsFor({ session, call, config: loadConfig({}), env: {}, clock: { now: () => now, sleep: async (ms) => void (now += ms) } }).raw({ args: '--raw q' })
     return logs.filter((l) => !l.ephemeral).at(-1)
   }
   assert.equal((await run(2)).message, `${REPLY_PREFIX}\n\nこたえ`)
@@ -334,7 +382,7 @@ test('/m365-raw shows only the reply element when the window exposes one', async
   const logs = []
   let now = 0
   const session = { getEvents: async () => [], log: async (message, options) => void logs.push({ message, ...options }) }
-  await createCommands({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: 'りんごの色は?' })
+  await commandsFor({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: 'りんごの色は?' })
   assert.equal(logs.filter((l) => !l.ephemeral).at(-1).message, `${REPLY_PREFIX}\n\n赤色`)
 })
 
@@ -349,7 +397,7 @@ test('a reply still being generated at the time limit is reported as such', asyn
   let now = 0
   const session = { getEvents: async () => [], log: async (message, options) => void logs.push({ message, ...options }) }
   const config = { ...loadConfig({ M365_COPILOT_TIMEOUT_SEC: '10' }) }
-  await createCommands({ session, call, config, clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
+  await commandsFor({ session, call, config, clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
   const last = logs.filter((l) => !l.ephemeral).at(-1)
   assert.equal(last.level, 'error')
   assert.ok(last.message.startsWith('10 秒待っても'), last.message)
@@ -393,7 +441,7 @@ test('after a send the window is released, also when reading the reply fails', a
     }
     let now = 0
     const session = { getEvents: async () => [], log: async () => {} }
-    await createCommands({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
+    await commandsFor({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
     assert.equal(actions.at(-1), 'release', `${failing}: ${actions.join(',')}`)
   }
   assert.equal(loadConfig({ M365_COPILOT_KEEP_VISIBLE: '0' }).keepVisible, false)
@@ -408,7 +456,7 @@ test('a failed send also releases the window', async () => {
   }
   const logs = []
   const session = { getEvents: async () => [], log: async (message, options) => void logs.push({ message, ...options }) }
-  await createCommands({ session, call, config: loadConfig({}), clock: { now: () => 0, sleep: async () => {} }, env: {} }).raw({ args: '--raw q' })
+  await commandsFor({ session, call, config: loadConfig({}), clock: { now: () => 0, sleep: async () => {} }, env: {} }).raw({ args: '--raw q' })
   assert.equal(actions.at(-1), 'release', actions.join(','))
   assert.equal(logs.at(-1).level, 'error')
 })
@@ -422,7 +470,7 @@ test('with M365_COPILOT_KEEP_VISIBLE=0 the window is never released', async () =
   }
   let now = 0
   const session = { getEvents: async () => [], log: async () => {} }
-  await createCommands({ session, call, config: loadConfig({ M365_COPILOT_KEEP_VISIBLE: '0' }), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
+  await commandsFor({ session, call, config: loadConfig({ M365_COPILOT_KEEP_VISIBLE: '0' }), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
   assert.ok(!actions.some((a) => a.startsWith('release')), actions.join(','))
   assert.ok(actions.every((a) => a.split(':')[1] === 'false'), actions.join(','))
   // A window left on top by an earlier run is still put back, whatever the setting is now.
@@ -438,7 +486,7 @@ test('the snapshot before a send asks to undo a "keep on top" left behind', asyn
   }
   let now = 0
   const session = { getEvents: async () => [], log: async () => {} }
-  await createCommands({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
+  await commandsFor({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
   const snapshots = requests.filter((r) => r.action === 'snapshot')
   assert.equal(snapshots[0].release, true)
   assert.ok(snapshots.slice(1).every((r) => r.release === false))
@@ -451,7 +499,7 @@ test('driver errors such as a dialog in the app reach the timeline as they are',
   }
   const logs = []
   const session = { getEvents: async () => [], log: async (message, options) => void logs.push({ message, ...options }) }
-  await createCommands({ session, call, config: loadConfig({}), clock: { now: () => 0, sleep: async () => {} }, env: {} }).raw({ args: '--raw q' })
+  await commandsFor({ session, call, config: loadConfig({}), clock: { now: () => 0, sleep: async () => {} }, env: {} }).raw({ args: '--raw q' })
   assert.ok(logs.at(-1).message.includes('広告の設定') && logs.at(-1).level === 'error', logs.at(-1).message)
 })
 
@@ -481,7 +529,7 @@ test('right after a send the window text is not taken for a reply', async () => 
   const logs = []
   let now = 0
   const session = { getEvents: async () => [], log: async (message, options) => void logs.push({ message, ...options }) }
-  await createCommands({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
+  await commandsFor({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
   assert.equal(logs.filter((l) => !l.ephemeral).at(-1).message, `${REPLY_PREFIX}\n\n赤`)
   assert.equal(pickReply({ text: 'a' }, { text: 'a\nq\nb', replies: 0 }, 'q', { fallback: false }), '')
 })
@@ -495,7 +543,7 @@ test('nothing is sent while the chat is still generating the previous reply', as
   }
   const logs = []
   const session = { getEvents: async () => [], log: async (message, options) => void logs.push({ message, ...options }) }
-  await createCommands({ session, call, config: loadConfig({}), clock: { now: () => 0, sleep: async () => {} }, env: {} }).raw({ args: '--raw q' })
+  await commandsFor({ session, call, config: loadConfig({}), clock: { now: () => 0, sleep: async () => {} }, env: {} }).raw({ args: '--raw q' })
   assert.ok(!actions.includes('send'), actions.join(','))
   assert.ok(logs.at(-1).level === 'error' && logs.at(-1).message.includes('生成しています'), logs.at(-1).message)
 })
@@ -512,7 +560,7 @@ test('a window minimised while waiting ends the wait and is not restored', async
   const logs = []
   let now = 0
   const session = { getEvents: async () => [], log: async (message, options) => void logs.push({ message, ...options }) }
-  await createCommands({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
+  await commandsFor({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: '--raw q' })
   const snapshots = requests.filter((r) => r.action === 'snapshot')
   assert.equal(snapshots.length, 2)
   assert.deepEqual(snapshots.map((r) => r.restore), [true, false])
@@ -530,7 +578,7 @@ test('every step of a command is sent to the window the first step chose', async
   }
   let now = 0
   const session = { getEvents: async () => [], log: async () => {} }
-  const handler = createCommands({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw
+  const handler = commandsFor({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw
   await handler({ args: 'q' })
   assert.equal(targets[0], 'newchat:0')
   assert.ok(targets.slice(1).every((t) => t.endsWith(':111')), targets.join(','))
@@ -579,7 +627,7 @@ test('a foreground that opening the new chat could not give back is handed to th
     const logs = []
     let now = 0
     const session = { getEvents: async () => [], log: async (message, options) => void logs.push({ message, ...options }) }
-    await createCommands({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: 'q' })
+    await commandsFor({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw({ args: 'q' })
     return { restoreTo: requests.find((r) => r.action === 'send').restoreTo, last: logs.filter((l) => !l.ephemeral).at(-1).message }
   }
   // The send is told where to go back to, and does: no note.
@@ -604,7 +652,7 @@ test('what one window showed does not decide how another is read', async () => {
   const logs = []
   let now = 0
   const session = { getEvents: async () => [], log: async (message, options) => void logs.push({ message, ...options }) }
-  const handler = createCommands({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw
+  const handler = commandsFor({ session, call, config: loadConfig({}), clock: { now: () => now, sleep: async (ms) => void (now += ms) }, env: {} }).raw
   await handler({ args: '--raw q' })
   assert.equal(logs.filter((l) => !l.ephemeral).at(-1).message, `${REPLY_PREFIX}\n\n一つ目`)
   hwnd = 2
@@ -621,7 +669,7 @@ test('--inspect reports the checks a send would make', async () => {
   const logs = []
   const session = { getEvents: async () => [], log: async (message, options) => void logs.push({ message, ...options }) }
   const show = async (result) => {
-    await createCommands({ session, call: async () => ({ ok: true, windows: [], elements: [], ...result }), config: loadConfig({}), env: {} }).raw({ args: '--inspect' })
+    await commandsFor({ session, call: async () => ({ ok: true, windows: [], elements: [], ...result }), config: loadConfig({}), env: {} }).raw({ args: '--inspect' })
     return logs.at(-1).message
   }
   const plain = await show({ window: 'Copilot', replies: 2, signature: true, dialog: '', candidates: ['Copilot (a)'] })
@@ -723,15 +771,6 @@ test('sessionDirs takes the newest working directory the session reported', () =
   assert.deepEqual(sessionDirs([], '/fallback'), { cwd: '/fallback', root: '/fallback' })
 })
 
-test('parseArgs takes values for --profile and --file', () => {
-  assert.deepEqual(parseArgs('--profile review --file "a b.md" --file c.txt 質問', OPTIONS), {
-    flags: { profile: 'review', file: ['a b.md', 'c.txt'] },
-    question: '質問',
-  })
-  assert.ok(parseArgs('--file --dry q', OPTIONS).error)
-  assert.ok(parseArgs('--profile x', { new: true }).error)
-})
-
 /** A project with m365.json and files, a session that reports it, and a scripted window. */
 function setup({ config = PROFILES, replies = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'm365-project-'))
@@ -757,7 +796,7 @@ function setup({ config = PROFILES, replies = [] } = {}) {
       if (!options.ephemeral) events.push(info(`L${logs.length}`, message))
     },
   }
-  const handlers = createCommands({ session, call, config: loadConfig({}), env: { COPILOT_HOME: '/nowhere-home' }, cwd: '/nowhere', clock: { now: () => now, sleep: async (ms) => void (now += ms) } })
+  const handlers = commandsFor({ session, call, config: loadConfig({}), env: { COPILOT_HOME: '/nowhere-home' }, cwd: '/nowhere', clock: { now: () => now, sleep: async (ms) => void (now += ms) } })
   const shown = () => logs.filter((l) => !l.ephemeral).map((l) => l.message)
   return { dir, events, sent, actions, logs, shown, handlers, done: () => rmSync(dir, { recursive: true, force: true }) }
 }
@@ -819,7 +858,7 @@ test('/m365 embeds --file and @path text files, and refuses to send when a file 
   }
 })
 
-test('/m365 stops on a broken m365.json and lists profiles with --profiles', async () => {
+test('a broken m365.json stops profile sends, and the screen lists the profiles', async () => {
   const broken = setup({ config: '{"profiles": {"x": {"instructions": 1}}}' })
   try {
     await broken.handlers.m365({ args: '質問' })
@@ -832,9 +871,13 @@ test('/m365 stops on a broken m365.json and lists profiles with --profiles', asy
   }
   const t = setup()
   try {
-    await t.handlers.m365({ args: '--profiles' })
-    const list = t.shown().at(-1)
-    assert.ok(list.includes('`plain`(既定)(リポジトリ)') && list.includes('`review`(JSON)(リポジトリ): レビュー') && list.includes('m365.json'), list)
+    const list = await t.handlers.engine.profiles()
+    assert.equal(list.defaultProfile, 'plain')
+    assert.deepEqual(list.profiles, [
+      { name: 'plain', description: '', json: false, newChat: false, project: true },
+      { name: 'review', description: 'レビュー', json: true, newChat: false, project: true },
+    ])
+    assert.ok(list.sources.some((s) => s.endsWith('m365.json')) && list.problems.length === 0, JSON.stringify(list))
     await t.handlers.m365({ args: '--profile nope 質問' })
     assert.ok(t.logs.at(-1).level === 'error' && t.logs.at(-1).message.includes('nope'))
   } finally {
@@ -850,10 +893,7 @@ test('parseJsonReply prefers the last block and never takes the echoed schema', 
   assert.equal(parseJsonReply(two, schema).value.summary, '本物')
 })
 
-test('options and profile names never resolve to object built-ins', () => {
-  assert.ok(parseArgs('--constructor x q', OPTIONS).error)
-  // Not an option name at all (options are lower case), so it stays in the question.
-  assert.deepEqual(parseArgs('--toString q'), { flags: {}, question: '--toString q' })
+test('profile names never resolve to object built-ins', () => {
   const loaded = loadProfiles(['f'], () => '{"profiles": {"__proto__": {"instructions": "p"}}}')
   assert.equal(Object.getPrototypeOf(loaded.profiles), null)
   assert.ok(Object.hasOwn(loaded.profiles, '__proto__'), 'a profile named __proto__ is just a name')
@@ -909,7 +949,7 @@ test('/m365 cancels earlier instructions on a profile switch, and a new chat res
   }
   let now = 0
   const session = { getEvents: async () => events, log: async () => {} }
-  const h = createCommands({ session, call, config: loadConfig({}), env: { COPILOT_HOME: '/nowhere-home' }, cwd: '/nowhere', clock: { now: () => now, sleep: async (ms) => void (now += ms) } })
+  const h = commandsFor({ session, call, config: loadConfig({}), env: { COPILOT_HOME: '/nowhere-home' }, cwd: '/nowhere', clock: { now: () => now, sleep: async (ms) => void (now += ms) } })
   await h.raw({ args: '--new 失敗する' })
   await h.raw({ args: '次' })
   assert.ok(sent[0].includes('前提') && sent[0].includes('古い順'), 'full context into the empty chat')
@@ -917,21 +957,6 @@ test('/m365 cancels earlier instructions on a profile switch, and a new chat res
 
 // ------------------------------------------------------------ the entry point and the driver
 
-test('extension.mjs registers /m365 and /m365-raw, in the source and in the shipped plugin', () => {
-  const loader = pathToFileURL(join(here, 'fixtures', 'sdk-loader.mjs')).href
-  for (const entry of [
-    join(here, '..', 'shared', 'extensions', 'm365', 'extension.mjs'),
-    join(here, '..', 'copilot-plugins', 'm365', 'extensions', 'm365', 'extension.mjs'),
-  ]) {
-    const out = JSON.parse(execFileSync(process.execPath, ['--import', loader, entry], { encoding: 'utf8', timeout: 30_000 }))
-    assert.deepEqual(out.commands.map((c) => c.name), ['m365', 'm365-raw'], entry)
-    assert.ok(out.commands.every((c) => c.description), entry)
-    assert.ok(out.help.m365.startsWith('**/m365**') && out.help['m365-raw'].startsWith('**/m365-raw**'), JSON.stringify(out.help))
-  }
-})
-
-// The UI Automation driver only exists on Windows. These run there (CI has a Windows job)
-// and are skipped elsewhere.
 const onWindows = { skip: process.platform !== 'win32' && 'needs Windows PowerShell' }
 const UIA_SCRIPT = join(here, '..', 'shared', 'extensions', 'm365', 'm365-uia.ps1')
 
@@ -998,7 +1023,7 @@ function onWindow(w) {
       if (!options.ephemeral) events.push(info(`L${logs.length}`, message))
     },
   }
-  const handlers = createCommands({ session, call: (r) => w.call(r), config: loadConfig({}), env: { COPILOT_HOME: '/nowhere-home' }, cwd: '/nowhere', clock: { now: () => now, sleep: async (ms) => void (now += ms) } })
+  const handlers = commandsFor({ session, call: (r) => w.call(r), config: loadConfig({}), env: { COPILOT_HOME: '/nowhere-home' }, cwd: '/nowhere', clock: { now: () => now, sleep: async (ms) => void (now += ms) } })
   return { handlers, logs, events, last: () => logs.filter((l) => !l.ephemeral).at(-1) }
 }
 
@@ -1102,139 +1127,6 @@ test('showsPrompt accepts the prompt as the chat shows it, folded or not', () =>
   assert.ok(!showsPrompt('', prompt))
 })
 
-// ------------------------------------------------------------- where the output is shown
-
-function displayHarness(env, { elicitation = async () => ({ action: 'accept' }), noDialogs = false } = {}) {
-  const logs = []
-  const dialogs = []
-  const session = {
-    getEvents: async () => [],
-    log: async (message, options = {}) => void logs.push({ message, ...options }),
-    ui: noDialogs ? {} : { elicitation: async (params) => (dialogs.push(params), elicitation(params)) },
-  }
-  const actions = []
-  const call = async (request) => {
-    actions.push(request.action)
-    if (request.action === 'send') call.sent = true
-    if (request.action === 'snapshot') return { ok: true, text: call.sent ? 'q\nこたえ' : '', generating: false }
-    return { ok: true, newChat: true }
-  }
-  let now = 0
-  const handlers = createCommands({ session, call, config: loadConfig(env), env, cwd: '/nowhere', clock: { now: () => now, sleep: async (ms) => void (now += ms) } })
-  return { handlers, logs, dialogs, actions, settle: () => new Promise((r) => setTimeout(r, 0)) }
-}
-
-test('in the GitHub Copilot app the reply is also shown in a dialog; in the CLI it is not', async () => {
-  const app = displayHarness({ COPILOT_HOME: '/nowhere-home' })
-  await app.handlers.raw({ args: '--raw q' })
-  await app.settle()
-  // The reply and nothing else: not the echo of the question, not the progress lines.
-  assert.deepEqual(app.dialogs.map((d) => d.message), [`${REPLY_PREFIX}\n\nこたえ`])
-  assert.deepEqual(app.dialogs[0].requestedSchema, { type: 'object', properties: {} })
-  // Still in the timeline as well, where later summaries read it.
-  assert.ok(app.logs.some((l) => l.message === `${REPLY_PREFIX}\n\nこたえ`))
-
-  const cli = displayHarness({ COPILOT_HOME: '/nowhere-home', COPILOT_CLI_PATH: 'C:/copilot.exe' })
-  await cli.handlers.raw({ args: '--raw q' })
-  await cli.handlers.raw({ args: '--bogus' })
-  await cli.settle()
-  assert.equal(cli.dialogs.length, 0)
-})
-
-test('errors, help and dry runs reach the dialog too; M365_COPILOT_DISPLAY overrides the choice', async () => {
-  const app = displayHarness({ COPILOT_HOME: '/nowhere-home' })
-  await app.handlers.raw({ args: '--bogus' })
-  await app.handlers.raw({ args: '--help' })
-  await app.handlers.raw({ args: '--dry 確認' })
-  await app.settle()
-  assert.equal(app.dialogs.length, 3)
-  assert.ok(app.dialogs[0].message.startsWith('不明なオプション'), app.dialogs[0].message)
-
-  const forced = displayHarness({ COPILOT_HOME: '/nowhere-home', COPILOT_CLI_PATH: 'x', M365_COPILOT_DISPLAY: 'dialog' })
-  await forced.handlers.raw({ args: '--help' })
-  const off = displayHarness({ COPILOT_HOME: '/nowhere-home', M365_COPILOT_DISPLAY: 'timeline' })
-  await off.handlers.raw({ args: '--help' })
-  await forced.settle()
-  assert.equal(forced.dialogs.length, 1)
-  assert.equal(off.dialogs.length, 0)
-})
-
-test('in the app the command ends only once its dialog is closed; the window is put back before that', async () => {
-  // The app keeps its spinner on while a dialog is open that no running command waits for.
-  let close
-  const app = displayHarness({ COPILOT_HOME: '/nowhere-home' }, { elicitation: () => new Promise((r) => (close = r)) })
-  let ended = false
-  const run = app.handlers.raw({ args: '--raw q' }).then(() => (ended = true))
-  await app.settle()
-  assert.deepEqual(app.dialogs.map((d) => d.message), [`${REPLY_PREFIX}\n\nこたえ`])
-  assert.equal(ended, false)
-  // The window is not left on top while the reply is read.
-  assert.equal(app.actions.at(-1), 'release')
-
-  close({ action: 'accept' })
-  await run
-  assert.equal(ended, true)
-})
-
-test('a host without dialogs is asked once, and the command still works', async () => {
-  let asked = 0
-  const t = displayHarness({ COPILOT_HOME: '/nowhere-home' }, { elicitation: async () => (asked++, Promise.reject(new Error('host does not support elicitation'))) })
-  await t.handlers.raw({ args: '--help' })
-  await t.settle()
-  await t.handlers.raw({ args: '--help' })
-  await t.settle()
-  assert.equal(asked, 1)
-  assert.equal(t.logs.filter((l) => l.message.startsWith('**/m365-raw** —')).length, 2)
-})
-
-test('--no-log keeps the question, the reply and errors out of the timeline, even in the CLI display', async () => {
-  // Only ephemeral lines (not kept in events.jsonl) reach session.log.
-  const kept = (t) => t.logs.filter((l) => !l.ephemeral)
-  const t = displayHarness({ COPILOT_HOME: '/nowhere-home', M365_COPILOT_DISPLAY: 'timeline' })
-  await t.handlers.raw({ args: '--no-log --raw q' })
-  await t.settle()
-  assert.deepEqual(t.dialogs.map((d) => d.message), [`${REPLY_PREFIX}\n\nこたえ`])
-  assert.deepEqual(kept(t), [])
-  assert.ok(t.actions.includes('send'))
-
-  await t.handlers.m365({ args: '--no-log --profile nope ひみつ' })
-  await t.settle()
-  assert.equal(t.dialogs.length, 2)
-  assert.deepEqual(kept(t), [])
-
-  // The next command without the flag logs as usual.
-  await t.handlers.raw({ args: '--raw q' })
-  assert.ok(kept(t).some((l) => l.message === `${RAW_ASK_PREFIX} q`))
-
-  // M365_COPILOT_NO_LOG makes it the default.
-  const env = displayHarness({ COPILOT_HOME: '/nowhere-home', M365_COPILOT_NO_LOG: '1' })
-  await env.handlers.raw({ args: '--dry ひみつ' })
-  await env.settle()
-  assert.equal(env.dialogs.length, 1)
-  assert.deepEqual(kept(env), [])
-})
-
-test('--no-log sends nothing where no dialog can be shown, and says so without the contents', async () => {
-  const none = displayHarness({ COPILOT_HOME: '/nowhere-home' }, { noDialogs: true })
-  await none.handlers.raw({ args: '--no-log --raw ひみつ' })
-  assert.ok(!none.actions.includes('send'))
-  assert.equal(none.logs.length, 1)
-  assert.ok(none.logs[0].message.includes('ダイアログを出せない'), none.logs[0].message)
-  assert.ok(!none.logs[0].message.includes('ひみつ'))
-
-  // A dialog that fails after the send: a notice without the reply.
-  const broken = displayHarness({ COPILOT_HOME: '/nowhere-home' }, { elicitation: async () => Promise.reject(new Error('host does not support elicitation')) })
-  await broken.handlers.raw({ args: '--no-log --raw q' })
-  await broken.settle()
-  const kept = broken.logs.filter((l) => !l.ephemeral)
-  assert.equal(kept.length, 1)
-  assert.equal(kept[0].level, 'error')
-  assert.ok(!kept[0].message.includes('こたえ') && !kept[0].message.includes('ひみつ'))
-  // The host has no dialogs now: the next --no-log run sends nothing.
-  await broken.handlers.raw({ args: '--no-log --raw ひみつ' })
-  assert.equal(broken.actions.filter((a) => a === 'send').length, 1)
-})
-
 // ------------------------------------------------------------------------- model selection
 
 test('the model is asked for on every send, and the reply says when it was changed or not found', async () => {
@@ -1252,7 +1144,7 @@ test('the model is asked for on every send, and the reply says when it was chang
     const logs = []
     let now = 0
     const session = { getEvents: async () => [], log: async (message, options = {}) => void logs.push({ message, ...options }) }
-    await createCommands({ session, call, config: loadConfig(env), env: { ...env, COPILOT_CLI_PATH: 'x' }, cwd: '/nowhere', clock: { now: () => now, sleep: async (ms) => void (now += ms) } }).raw({ args: '--raw q' })
+    await commandsFor({ session, call, config: loadConfig(env), env: { ...env, COPILOT_CLI_PATH: 'x' }, cwd: '/nowhere', clock: { now: () => now, sleep: async (ms) => void (now += ms) } }).raw({ args: '--raw q' })
     return { send: requests.find((r) => r.action === 'send'), last: logs.filter((l) => !l.ephemeral).at(-1).message }
   }
   const changed = await run({}, { modelAsked: true, model: 'Think Deeper Think longer', modelChanged: true })
@@ -1303,35 +1195,3 @@ test('recent turns keep much more of themselves than older ones', () => {
   assert.ok(recent.includes('line39') && !recent.includes('line40'), recent.slice(0, 80))
 })
 
-test('the CLI and the GitHub Copilot app are told apart by the SDK they hand the extension', () => {
-  // Shaped like the values seen on a real machine (the app runtime passes COPILOT_CLI_PATH too).
-  const cli = {
-    COPILOT_CLI_PATH: 'D:\\Tools\\Roaming\\npm\\node_modules\\@github\\copilot\\copilot.exe',
-    COPILOT_CLI_DIST_DIR: 'D:\\Tools\\Local\\copilot\\pkg\\win32-x64\\1.0.109',
-    COPILOT_SDK_PATH: 'D:\\Tools\\Local\\copilot\\pkg\\win32-x64\\1.0.109\\copilot-sdk',
-  }
-  const app = {
-    COPILOT_CLI_PATH: 'D:\\Tools\\Local\\github-copilot-sdk\\cli\\copilot-runtime.exe',
-    COPILOT_CLI_DIST_DIR: 'D:\\Tools\\Local\\copilot\\pkg\\win32-x64\\1.0.102-0.unstable',
-    COPILOT_SDK_PATH: '\\\\?\\D:\\Tools\\Local\\Programs\\GitHub Copilot\\copilot-sdk',
-  }
-  assert.equal(runsUnderCli(cli), true)
-  assert.equal(runsUnderCli(app), false)
-  // Forward slashes and case do not matter; without the SDK path the CLI variables decide.
-  assert.equal(runsUnderCli({ ...cli, COPILOT_SDK_PATH: cli.COPILOT_SDK_PATH.replace(/\\\\/g, '/').toUpperCase() }), true)
-  assert.equal(runsUnderCli({ COPILOT_CLI_PATH: 'x' }), true)
-  assert.equal(runsUnderCli({}), false)
-})
-
-test('in the app environment (COPILOT_CLI_PATH set, SDK from the app) the reply goes to a dialog', async () => {
-  const env = {
-    COPILOT_HOME: '/nowhere-home',
-    COPILOT_CLI_PATH: 'C:/rt/copilot-runtime.exe',
-    COPILOT_CLI_DIST_DIR: 'C:/pkg/1.0.102',
-    COPILOT_SDK_PATH: 'C:/Programs/GitHub Copilot/copilot-sdk',
-  }
-  const t = displayHarness(env)
-  await t.handlers.raw({ args: '--help' })
-  await t.settle()
-  assert.equal(t.dialogs.length, 1)
-})

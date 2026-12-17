@@ -5,6 +5,9 @@
 //
 // State lives in M365_FAKE_STATE (default: m365-fake-window.json in the temp directory).
 // The reply appears two snapshots after a send, in two steps, like a streamed answer.
+//
+// M365_FAKE_BUSY_MS makes newchat and send act as if the user kept typing that long: the
+// driver reports "waiting", and the screen's "send now" and "cancel" end the wait.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,7 +27,24 @@ function answerTo(state, prompt) {
   return [`「${question}」への回答です。`, `受け取った会話の要約は ${context.split('\n').filter((l) => l.startsWith('- ')).length} 件でした。`, `このチャットで ${state.messages.filter((m) => m.role === 'user').length} 回目の質問です。`]
 }
 
-export default async function fakeDriver(request) {
+async function waitForPause(request, onStage) {
+  const busy = Number(process.env.M365_FAKE_BUSY_MS || 0)
+  if (!['newchat', 'send'].includes(request.action) || !(request.idleMs > 0) || !(busy > 0)) return null
+  onStage?.('waiting')
+  const until = Date.now() + busy
+  while (Date.now() < until) {
+    const word = request.controlFile && existsSync(request.controlFile) ? readFileSync(request.controlFile, 'utf8').trim() : ''
+    if (word === 'cancel') return { ok: false, error: 'cancelled', message: 'Cancelled while waiting. Nothing was sent.' }
+    if (word === 'now') break
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  onStage?.('acting')
+  return null
+}
+
+export default async function fakeDriver(request, { onStage } = {}) {
+  const stopped = await waitForPause(request, onStage)
+  if (stopped) return stopped
   const stateFile = process.env.M365_FAKE_STATE || join(tmpdir(), 'm365-fake-window.json')
   const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : { chats: 0, messages: [], pending: null }
   let result

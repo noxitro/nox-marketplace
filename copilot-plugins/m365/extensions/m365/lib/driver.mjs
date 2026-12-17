@@ -17,11 +17,37 @@ export class DriverError extends Error {
   }
 }
 
-function run(file, args, timeoutMs) {
+/**
+ * Run the script. `stageFile`, when given, is where the script says that it is waiting for
+ * the user to pause ("waiting") or acting ("acting"). The time limit does not run while it
+ * waits: that wait lasts as long as the user keeps typing, and is ended from the canvas.
+ */
+export function runProcess(file, args, timeoutMs, { stageFile = '', onStage } = {}) {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) =>
-      resolve({ error, stdout, stderr })
-    )
+    let used = 0
+    let stage = ''
+    let killed = false
+    const child = execFile(file, args, { windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+      clearInterval(timer)
+      resolve({ error: killed ? Object.assign(error ?? new Error('timeout'), { killed: true }) : error, stdout, stderr })
+    })
+    const STEP = 250
+    const timer = setInterval(async () => {
+      if (stageFile) {
+        const now = await readFile(stageFile, 'utf8').then((t) => t.trim(), () => '')
+        if (now && now !== stage) {
+          stage = now
+          try {
+            onStage?.(now)
+          } catch {}
+        }
+      }
+      if (stage !== 'waiting') used += STEP
+      if (used >= timeoutMs && !killed) {
+        killed = true
+        child.kill()
+      }
+    }, STEP)
   })
 }
 
@@ -35,30 +61,35 @@ function run(file, args, timeoutMs) {
  */
 export function createDriver({ driver, platform = process.platform }) {
   let replacement
-  return async function call(request, timeoutMs = 60_000) {
+  /**
+   * `onStage` hears "waiting" while the driver waits for the user to pause, and "acting" once
+   * it goes on (requests with `idleMs` and `stageFile` only).
+   */
+  return async function call(request, timeoutMs = 60_000, { onStage } = {}) {
     let result
     if (driver) {
       replacement ??= (await import(pathToFileURL(resolve(driver)).href)).default
-      result = await replacement(request)
+      result = await replacement(request, { onStage })
     } else {
       if (platform !== 'win32') throw new DriverError('unsupported_platform', 'UI Automation は Windows でしか使えません。')
-      result = await runScript(request, timeoutMs)
+      result = await runScript(request, timeoutMs, onStage)
     }
     if (!result?.ok) throw new DriverError(result?.error ?? 'driver_error', result?.message ?? '不明なエラー')
     return result
   }
 }
 
-async function runScript(request, timeoutMs) {
+async function runScript(request, timeoutMs, onStage) {
   const dir = await mkdtemp(join(tmpdir(), 'm365-'))
   const requestFile = join(dir, 'request.json')
   const outFile = join(dir, 'result.json')
   try {
     await writeFile(requestFile, JSON.stringify(request), 'utf8')
-    const { error, stderr } = await run(
+    const { error, stderr } = await runProcess(
       'powershell.exe',
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-RequestFile', requestFile, '-OutFile', outFile],
-      timeoutMs
+      timeoutMs,
+      { stageFile: request.stageFile || '', onStage }
     )
     try {
       return JSON.parse((await readFile(outFile, 'utf8')).replace(/^\ufeff/, ''))

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { describeTools } from '../shared/extensions/m365/lib/activity.mjs'
-import { createCommands } from '../shared/extensions/m365/lib/command.mjs'
+import { createEngine } from '../shared/extensions/m365/lib/engine.mjs'
 import { ASK_PREFIX, REPLY_PREFIX, buildContext, extractTurns, planContext, squeezeSummary } from '../shared/extensions/m365/lib/history.mjs'
 import { loadConfig } from '../shared/extensions/m365/lib/options.mjs'
 import { topMatches, words } from '../shared/extensions/m365/lib/relevance.mjs'
@@ -194,7 +194,7 @@ test('an older turn the question is about is kept longer than its age allows', (
   assert.equal(asked.text.split('\n').at(-1), plain.text.split('\n').at(-1))
 })
 
-test('/m365-raw sends the CLI summary to a new chat, and the work done since to the same chat', async () => {
+test('a plain question sends the CLI summary to a new chat, and the work done since to the same chat', async () => {
   const events = [user('1', '前提の話'), assistant('2', '前提への答え'), compaction('c', '<overview>\n要約された前提\n</overview>'), user('u', '圧縮後の依頼'), assistant('a', '対応します')]
   const sent = []
   const logs = []
@@ -211,13 +211,15 @@ test('/m365-raw sends the CLI summary to a new chat, and the work done since to 
       if (!options.ephemeral) events.push(info(`L${logs.length}`, message))
     },
   }
-  const { raw } = createCommands({ session, call, config: loadConfig({}), env: { COPILOT_HOME: '/nowhere-home' }, cwd: '/nowhere', clock: { now: () => now, sleep: async (ms) => void (now += ms) } })
-  const shown = () => logs.filter((l) => !l.ephemeral).map((l) => l.message)
+  const engine = createEngine({ session, call, config: loadConfig({}), env: { COPILOT_HOME: '/nowhere-home' }, cwd: '/nowhere', clock: { now: () => now, sleep: async (ms) => void (now += ms) } })
+  const ask = async (question) => {
+    const entry = await engine.ask({ question, plain: true }).done
+    assert.equal(entry.stage, 'done', entry.error)
+  }
 
-  await raw({ args: '--dry どう?' })
-  assert.ok(shown().at(-1).includes('CLI の要約を使用'), shown().at(-1))
-  events.pop() // the dry run is not part of the conversation
-  await raw({ args: '最初の質問' })
+  const preview = await engine.preview({ question: 'どう?', plain: true })
+  assert.ok(preview.head.includes('CLI の要約を使用'), preview.head.join('、'))
+  await ask('最初の質問')
   assert.ok(sent[0].includes('要約された前提') && sent[0].includes('圧縮後の依頼'), sent[0])
   assert.ok(!sent[0].includes('前提への答え'), 'the summarised messages are not sent')
 
@@ -227,7 +229,7 @@ test('/m365-raw sends the CLI summary to a new chat, and the work done since to 
     toolDone('t2', 'k1', { result: { content: 'Created' } }),
     assistant('a2', '足しました')
   )
-  await raw({ args: '次の質問' })
+  await ask('次の質問')
   assert.ok(sent[1].includes('GitHub Copilot の作業: 作成: tests/new.test.mjs'), sent[1])
   assert.ok(!sent[1].includes('要約された前提'), 'the chat already has the summary')
   assert.ok(logs.every((l) => l.level !== 'error'), JSON.stringify(logs.filter((l) => l.level === 'error')))
