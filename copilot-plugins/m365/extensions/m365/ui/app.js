@@ -1,11 +1,10 @@
 // The m365 screen. Requests go to the extension with fetch (POST api/<name>); the progress of
 // questions comes back as server-sent events (snapshot, entry, prefill). Every text from the
 // extension or Microsoft 365 Copilot is put in with textContent, never as HTML.
-'use strict'
+import { DEFAULT_PROFILE, profileOptions, restoreDraft, saveName, savedProfile, scrollTarget, settingChips, withPending } from './logic.js'
 
 const base = location.pathname.replace(/[^/]*$/, '')
 const $ = (id) => document.getElementById(id)
-const DEFAULT_PROFILE = '\u0000default'
 const FINISHED = new Set(['done', 'failed', 'cancelled'])
 const STORE = 'm365-screen-options'
 
@@ -63,25 +62,41 @@ function loadOptions(defaults) {
   return saved
 }
 
-function applyPlain() {
+/** Show what a change of the settings means: the chips, and what "no instructions" turns off. */
+function applySettings() {
   const plain = $('plain').checked
-  for (const id of ['profile', 'file-input', 'file-add']) $(id).disabled = plain
-  $('file-chips').classList.toggle('disabled', plain)
+  for (const id of ['profile', 'attach', 'file-input', 'file-add']) $(id).disabled = plain
+  renderChips()
+}
+
+function settings() {
+  return {
+    newChat,
+    plain: $('plain').checked,
+    noLog: $('no-log').checked,
+    context: $('context').value,
+    historyFile: $('history-file').checked,
+  }
+}
+
+function clearSetting(id) {
+  if (id === 'new-chat') return setNewChat(false)
+  if (id === 'context') $('context').value = 'delta'
+  else $(id).checked = false
+  applySettings()
+  saveOptions()
 }
 
 // ------------------------------------------------------------------------------ the request
 
 function request() {
   const profile = $('profile').value
+  const now = settings()
   return {
+    ...now,
     question: $('question').value,
-    plain: $('plain').checked,
     profile: profile === DEFAULT_PROFILE ? undefined : profile,
-    files: $('plain').checked ? [] : files.slice(),
-    newChat,
-    context: $('context').value,
-    historyFile: $('history-file').checked,
-    noLog: $('no-log').checked,
+    files: now.plain ? [] : files.slice(),
   }
 }
 
@@ -93,27 +108,41 @@ function showFormError(message) {
 function setNewChat(on) {
   newChat = on
   $('new-chat').setAttribute('aria-pressed', String(on))
-  $('new-chat').textContent = on ? '新しいチャット(次の送信)' : '新しいチャット'
+  renderChips()
 }
 
 // ------------------------------------------------------------------------------- files
 
-function renderFiles() {
-  const list = $('file-chips')
-  list.replaceChildren()
-  for (const path of files) {
-    const item = el('li')
-    item.append(el('span', '', path))
-    const remove = el('button', '', '×')
-    remove.type = 'button'
-    remove.setAttribute('aria-label', `${path} を外す`)
-    remove.addEventListener('click', () => {
+function chip(label, removeLabel, className, onRemove) {
+  const item = el('li', className)
+  item.append(el('span', '', label))
+  const remove = el('button', '', '×')
+  remove.type = 'button'
+  remove.setAttribute('aria-label', removeLabel)
+  remove.addEventListener('click', () => {
+    onRemove()
+    // The button that had the focus is gone.
+    $('question').focus()
+  })
+  item.append(remove)
+  return item
+}
+
+/** The chips by the question: the settings that are not the default, then the files. */
+function renderChips() {
+  const unused = $('plain').checked
+  const fileChip = (path) => {
+    const item = chip(path, `${path} を外す`, unused ? 'file unused' : 'file', () => {
       files = files.filter((f) => f !== path)
-      renderFiles()
+      renderChips()
     })
-    item.append(remove)
-    list.append(item)
+    item.title = unused ? `${path}(「指示を付けない」の間は添付しません)` : path
+    return item
   }
+  $('chips').replaceChildren(
+    ...settingChips(settings()).map((c) => chip(c.label, `「${c.label}」をやめる`, 'setting', () => clearSetting(c.id))),
+    ...files.map(fileChip)
+  )
 }
 
 async function listFiles() {
@@ -128,12 +157,19 @@ async function listFiles() {
   }
 }
 
+/** Take the path in the attach box, whether or not "add" was pressed. */
 function addFile() {
-  const path = $('file-input').value.trim()
-  if (!path) return
-  if (!files.includes(path)) files.push(path)
+  if ($('plain').checked) return
+  files = withPending(files, $('file-input').value)
   $('file-input').value = ''
-  renderFiles()
+  renderChips()
+}
+
+function showAttach(open) {
+  if (!open) addFile()
+  $('attach-row').hidden = !open
+  $('attach').setAttribute('aria-expanded', String(open))
+  $(open ? 'file-input' : 'attach').focus()
 }
 
 // ---------------------------------------------------------------------------- profiles
@@ -142,22 +178,14 @@ async function loadProfiles(saved) {
   const select = $('profile')
   try {
     const info = await api('profiles')
-    const options = [new Option(info.defaultProfile ? `既定(${info.defaultProfile})` : '既定(指示なし)', DEFAULT_PROFILE)]
-    for (const p of info.profiles) {
-      const tags = [p.json ? 'JSON' : '', p.newChat ? '毎回新しいチャット' : '', p.project ? 'リポジトリ' : ''].filter(Boolean)
-      const label = `${p.name}${tags.length ? `(${tags.join('・')})` : ''}`
-      const option = new Option(label, p.name)
-      if (p.description) option.title = p.description
-      options.push(option)
-    }
-    options.push(new Option('プロファイルなし', ''))
-    select.replaceChildren(...options)
-    if (saved.profile !== undefined && options.some((o) => o.value === saved.profile)) select.value = saved.profile
+    const options = profileOptions(info)
+    select.replaceChildren(...options.map((o) => Object.assign(new Option(o.label, o.value), { title: o.title })))
+    select.value = savedProfile(saved.profile, options)
     const lines = ['読み込んだ m365.json:', ...(info.sources.length ? info.sources.map((s) => `- ${s}`) : ['- (見つかりません)'])]
     if (info.problems.length) lines.push('', '読み込めなかったもの(直すまで、指示を付けない送信だけができます):', ...info.problems.map((p) => `- ${p}`))
     $('profile-info').textContent = lines.join('\n')
     $('profile-info').hidden = false
-    if (info.problems.length) showFormError(`m365.json に問題があります。「診断」を見てください。`)
+    if (info.problems.length) showFormError(`m365.json に問題があります。右上の「⋯」の「診断」を見てください。`)
   } catch (error) {
     select.replaceChildren(new Option('既定', DEFAULT_PROFILE))
     showFormError(error.message)
@@ -174,6 +202,28 @@ function timeOf(at) {
   }
 }
 
+function entryTags(entry) {
+  const tags = [timeOf(entry.at)]
+  if (entry.plain) tags.push('指示なし')
+  else if (entry.profile) tags.push(`返答の指示 ${entry.profile}`)
+  if (entry.files?.length) tags.push(`添付 ${entry.files.join('、')}`)
+  if (entry.newChat) tags.push('新しいチャット')
+  if (entry.noLog) tags.push('記録に残さない')
+  return tags.filter(Boolean).join('・')
+}
+
+function entryButton(label, onClick) {
+  const button = el('button', '', label)
+  button.type = 'button'
+  button.addEventListener('click', () => onClick(button))
+  return button
+}
+
+/**
+ * Draw one entry. Its parts are built once for each of: going, answered, failed. Later changes
+ * only touch the two lines that can change, so that text the user has selected in the reply,
+ * and the focus on a button, stay.
+ */
 function renderEntry(entry) {
   let node = document.querySelector(`[data-entry="${entry.id}"]`)
   if (!node) {
@@ -181,53 +231,64 @@ function renderEntry(entry) {
     node.dataset.entry = String(entry.id)
     $('thread').append(node)
   }
-  const tags = [timeOf(entry.at)]
-  if (entry.plain) tags.push('指示なし')
-  else if (entry.profile) tags.push(`プロファイル ${entry.profile}`)
-  if (entry.files?.length) tags.push(`添付 ${entry.files.join('、')}`)
-  if (entry.newChat) tags.push('新しいチャット')
-  if (entry.noLog) tags.push('記録に残さない')
-  const parts = [el('div', 'ask', entry.question), el('p', 'meta', tags.filter(Boolean).join('・'))]
-  if (!FINISHED.has(entry.stage)) {
-    parts.push(el('p', 'entry-stage', entry.waitingIdle ? stages.idle : stages[entry.stage] || ''))
-  } else if (entry.stage === 'done') {
-    parts.push(el('div', 'reply', entry.reply))
-    if (entry.note) parts.push(el('p', 'reply-note', entry.note))
+  const shape = FINISHED.has(entry.stage) ? entry.stage : 'going'
+  if (node.dataset.shape !== shape) {
+    node.dataset.shape = shape
+    const parts = [el('div', 'ask', entry.question), el('p', 'meta')]
     const tools = el('div', 'entry-tools')
-    const copy = el('button', '', '返答をコピー')
-    copy.type = 'button'
-    copy.addEventListener('click', () => navigator.clipboard?.writeText(entry.reply).then(() => (copy.textContent = 'コピーしました'), () => {}))
-    const save = el('button', '', 'ファイルに保存')
-    save.type = 'button'
-    save.addEventListener('click', () => openSave(entry))
-    const hand = el('button', '', 'Copilot に渡す')
-    hand.type = 'button'
-    hand.addEventListener('click', () => openHandoff(entry))
-    tools.append(copy, save, hand)
-    parts.push(tools)
-    const did = [entry.savedTo ? `${entry.savedTo} に保存しました` : '', entry.handedOff ? 'GitHub Copilot に渡しました' : ''].filter(Boolean)
-    if (did.length) parts.push(el('p', 'reply-note', did.join('・')))
-  } else {
-    parts.push(el('div', 'entry-error', entry.error || stages[entry.stage] || ''))
-    const tools = el('div', 'entry-tools')
-    const back = el('button', '', '質問欄に戻す')
-    back.type = 'button'
-    back.addEventListener('click', () => {
-      $('question').value = entry.question
-      $('question').focus()
-    })
-    tools.append(back)
-    parts.push(tools)
+    if (shape === 'done') {
+      parts.push(el('div', 'reply', entry.reply))
+      if (entry.note) parts.push(el('p', 'reply-note', entry.note))
+      tools.append(
+        entryButton('返答をコピー', (button) => navigator.clipboard?.writeText(entry.reply).then(() => (button.textContent = 'コピーしました'), () => {})),
+        entryButton('ファイルに保存', (button) => openSave(entries.get(entry.id), button)),
+        entryButton('Copilot に渡す', (button) => openHandoff(entries.get(entry.id), button))
+      )
+      parts.push(tools, el('p', 'reply-note did'))
+    } else if (shape !== 'going') {
+      parts.push(el('div', 'entry-error', entry.error || stages[entry.stage] || ''))
+      tools.append(entryButton('質問欄に戻す', () => putBack(entries.get(entry.id))))
+      parts.push(tools)
+    }
+    node.replaceChildren(...parts)
   }
-  node.replaceChildren(...parts)
+  const setLine = (selector, text) => {
+    const line = node.querySelector(selector)
+    if (!line) return
+    if (line.textContent !== text) line.textContent = text
+    line.hidden = !text
+  }
+  setLine('.meta', entryTags(entry))
+  setLine('.did', [entry.savedTo ? `${entry.savedTo} に保存しました` : '', entry.handedOff ? 'GitHub Copilot に渡しました' : ''].filter(Boolean).join('・'))
 }
 
-function renderThread() {
-  $('empty').hidden = entries.size > 0
+function showNotice(text) {
+  $('notice').textContent = text || ''
+  $('notice').hidden = !text
+}
+
+/** A question that did not go: back into the box with its files, after anything written there. */
+function putBack(entry) {
+  const draft = $('question').value
+  closePanels()
+  $('question').value = restoreDraft(draft, entry.question)
+  for (const path of entry.picked ?? []) files = withPending(files, path)
+  renderChips()
+  showNotice(draft.trim() ? '書きかけの質問の後ろに足しました。' : '')
+  $('question').focus()
+}
+
+function atEnd() {
   const thread = $('thread')
-  const nearBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80
-  for (const entry of entries.values()) renderEntry(entry)
-  if (nearBottom) thread.scrollTop = thread.scrollHeight
+  return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80
+}
+
+/** Show the end of the thread, or the start of the last reply when that is taller than the view. */
+function scrollToNewest() {
+  const thread = $('thread')
+  const reply = thread.lastElementChild?.querySelector('.reply')
+  const replyTop = reply ? reply.getBoundingClientRect().top - thread.getBoundingClientRect().top + thread.scrollTop : Infinity
+  thread.scrollTop = scrollTarget({ replyTop, viewport: thread.clientHeight, total: thread.scrollHeight })
 }
 
 function active() {
@@ -249,20 +310,29 @@ function renderStatus() {
   if (!waiting) waitingSince = 0
   box.classList.toggle('waiting', waiting)
   const seconds = waitingSince ? Math.floor((Date.now() - waitingSince) / 1000) : 0
-  $('status-text').textContent = waiting
-    ? `${stages.idle}(${idleSec} 秒止まると送ります。${seconds} 秒経過)`
-    : stages[entry.stage] || ''
+  // The seconds are outside the live region: read aloud once a second they would be noise.
+  const text = (waiting ? stages.idle : stages[entry.stage]) || ''
+  if ($('status-text').textContent !== text) $('status-text').textContent = text
+  $('status-detail').textContent = waiting ? `(${idleSec} 秒止まると送ります。${seconds} 秒経過)` : ''
   $('now').hidden = !waiting
   $('cancel').hidden = !waiting
 }
 
-function update(entry) {
+function update(entry, { follow = false } = {}) {
   // The answer to a request can arrive after events that are newer than it.
   const known = entries.get(entry.id)
-  if (known && (known.rev ?? 0) > (entry.rev ?? 0)) return
-  entries.set(entry.id, entry)
-  renderThread()
+  const stale = known && (known.rev ?? 0) > (entry.rev ?? 0)
+  // Only a question on its way, or its end, moves the thread, and not for someone reading
+  // further up. (The status bar takes room from the thread as the stages go by.)
+  const going = !FINISHED.has(entry.stage) || !known || !FINISHED.has(known.stage)
+  const move = follow || (!stale && going && atEnd())
+  if (!stale) {
+    entries.set(entry.id, entry)
+    $('empty').hidden = true
+    renderEntry(entry)
+  }
   renderStatus()
+  if (move) scrollToNewest()
 }
 
 // --------------------------------------------------------------------------------- actions
@@ -271,16 +341,18 @@ async function send(event) {
   event?.preventDefault()
   showFormError('')
   if (!$('question').value.trim()) return showFormError('質問を入力してください。')
+  addFile()
   $('send').disabled = true
   try {
     const { entry } = await api('ask', request())
-    update(entry)
     $('question').value = ''
     files = []
-    renderFiles()
     setNewChat(false)
-    $('notice').hidden = true
+    showNotice('')
     $('preview').hidden = true
+    showAttach(false)
+    $('question').focus()
+    update(entry, { follow: true })
   } catch (error) {
     showFormError(error.message)
   } finally {
@@ -288,8 +360,21 @@ async function send(event) {
   }
 }
 
+function showMenu(open) {
+  $('menu').hidden = !open
+  $('menu-button').setAttribute('aria-expanded', String(open))
+}
+
+function closePreview() {
+  $('preview').hidden = true
+  $('menu-button').focus()
+}
+
 async function preview() {
   showFormError('')
+  showMenu(false)
+  closePanels()
+  addFile()
   try {
     const shown = await api('preview', request())
     $('preview-meta').textContent = shown.head.join('、')
@@ -300,7 +385,9 @@ async function preview() {
       $('preview-file').textContent = shown.historyFile.text
     }
     $('preview').hidden = false
+    $('preview-close').focus()
   } catch (error) {
+    $('menu-button').focus()
     showFormError(error.message)
   }
 }
@@ -309,11 +396,13 @@ async function preview() {
 // These panels sit outside the thread, which is drawn again on every change of an entry.
 
 let target = null // the entry the open panel is about
+let opener = null // the button that opened it, for the focus to go back to
 let overwrite = '' // the path the user was told exists
 
 // The question box makes room while a panel is open; what was typed in it stays.
 function showPanel(id) {
   $(id).hidden = false
+  $('preview').hidden = true
   $('composer').hidden = true
 }
 
@@ -322,6 +411,8 @@ function closePanels() {
   $('save-box').hidden = true
   $('handoff-box').hidden = true
   target = null
+  opener?.focus()
+  opener = null
 }
 
 function panelMessage(id, message) {
@@ -334,15 +425,17 @@ function setOverwrite(path) {
   $('save-go').textContent = path ? '上書きする' : '保存'
 }
 
-function openSave(entry) {
+function openSave(entry, button) {
   closePanels()
+  opener = button
   target = entry.id
   $('save-of').textContent = `「${entry.question.split('\n')[0].slice(0, 60)}」への返答`
-  $('save-path').value = entry.savedTo || ''
+  $('save-path').value = entry.savedTo || saveName(entry)
   setOverwrite('')
   panelMessage('save-message', '')
   showPanel('save-box')
   $('save-path').focus()
+  $('save-path').select()
 }
 
 async function save(event) {
@@ -369,8 +462,9 @@ function showHandoffSize() {
   $('handoff-size').textContent = `${[...$('handoff-text').value].length} 文字`
 }
 
-function openHandoff(entry) {
+function openHandoff(entry, button) {
   closePanels()
+  opener = button
   target = entry.id
   $('handoff-instruction').value = ''
   $('handoff-text').value = entry.reply
@@ -420,9 +514,8 @@ function applyPrefill(prefill) {
   lastPrefill = prefill.seq
   closePanels()
   const box = $('question')
-  box.value = box.value.trim() ? `${box.value.replace(/\s+$/, '')}\n${prefill.text}` : prefill.text
-  $('notice').textContent = prefill.notice || ''
-  $('notice').hidden = !prefill.notice
+  box.value = restoreDraft(box.value, prefill.text)
+  showNotice(prefill.notice)
   box.focus()
 }
 
@@ -442,16 +535,26 @@ function connect() {
     const s = JSON.parse(e.data)
     stages = s.stages
     idleSec = s.defaults.idleSec
-    entries.clear()
-    $('thread').querySelectorAll('[data-entry]').forEach((n) => n.remove())
-    for (const entry of s.entries) entries.set(entry.id, entry)
-    renderThread()
+    // After a reconnection the entries are mostly the ones already drawn: leave those alone.
+    const ids = new Set(s.entries.map((entry) => entry.id))
+    for (const id of [...entries.keys()]) {
+      if (ids.has(id)) continue
+      entries.delete(id)
+      document.querySelector(`[data-entry="${id}"]`)?.remove()
+    }
+    const follow = atEnd()
+    for (const entry of s.entries) {
+      entries.set(entry.id, entry)
+      renderEntry(entry)
+    }
+    $('empty').hidden = entries.size > 0
     renderStatus()
+    if (follow) scrollToNewest()
     applyPrefill(s.prefill)
     if (!connect.started) {
       connect.started = true
       loadProfiles(loadOptions(s.defaults))
-      applyPlain()
+      applySettings()
     }
   })
   source.addEventListener('entry', (e) => update(JSON.parse(e.data)))
@@ -463,7 +566,7 @@ $('question').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e)
 })
 $('preview-button').addEventListener('click', preview)
-$('preview-close').addEventListener('click', () => ($('preview').hidden = true))
+$('preview-close').addEventListener('click', closePreview)
 $('save-form').addEventListener('submit', save)
 $('save-path').addEventListener('input', () => setOverwrite(''))
 $('save-close').addEventListener('click', closePanels)
@@ -479,8 +582,27 @@ $('file-input').addEventListener('keydown', (e) => {
   }
 })
 $('file-add').addEventListener('click', addFile)
-$('plain').addEventListener('change', () => (applyPlain(), saveOptions()))
-for (const id of ['profile', 'no-log', 'context', 'history-file']) $(id).addEventListener('change', saveOptions)
+$('attach').addEventListener('click', () => showAttach($('attach-row').hidden))
+for (const id of ['profile', 'plain', 'no-log', 'context', 'history-file']) {
+  $(id).addEventListener('change', () => {
+    applySettings()
+    saveOptions()
+  })
+}
+$('menu-button').addEventListener('click', () => showMenu($('menu').hidden))
+document.addEventListener('pointerdown', (e) => {
+  if (!$('menu').contains(e.target) && !$('menu-button').contains(e.target)) showMenu(false)
+})
+document.addEventListener('keydown', (e) => {
+  // Escape while composing Japanese belongs to the input method.
+  if (e.key !== 'Escape' || e.isComposing) return
+  if (!$('menu').hidden) {
+    showMenu(false)
+    $('menu-button').focus()
+  } else if (!$('preview').hidden) closePreview()
+  else if (!$('save-box').hidden) closePanels()
+  else if ($('attach-row').contains(document.activeElement)) showAttach(false)
+})
 $('now').addEventListener('click', () => api('now').catch((error) => showFormError(error.message)))
 $('cancel').addEventListener('click', () => api('cancel').catch((error) => showFormError(error.message)))
 $('inspect').addEventListener('click', inspect)

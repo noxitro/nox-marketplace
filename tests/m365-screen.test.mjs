@@ -19,6 +19,7 @@ import { browserCommand, hideToken, joinWithCanvas, loadSdk } from '../shared/ex
 import { loadConfig, normalizeRequest } from '../shared/extensions/m365/lib/options.mjs'
 import { createScreen } from '../shared/extensions/m365/lib/screen.mjs'
 import { HEADERS, startServer } from '../shared/extensions/m365/lib/server.mjs'
+import { DEFAULT_PROFILE, profileOptions, restoreDraft, saveName, savedProfile, scrollTarget, settingChips, withPending } from '../shared/extensions/m365/ui/logic.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const UI_DIR = join(here, '..', 'shared', 'extensions', 'm365', 'ui')
@@ -589,6 +590,72 @@ test('the page can save and hand over through its server', async () => {
     assert.equal(sent.length, 1)
   } finally {
     screen.close()
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+// --------------------------------------------------------------- what the page decides
+
+test('a path left in the attach box is attached too, once', () => {
+  assert.deepEqual(withPending(['a.md'], ' docs/b.md '), ['a.md', 'docs/b.md'])
+  assert.deepEqual(withPending(['a.md'], 'a.md'), ['a.md'])
+  assert.deepEqual(withPending(['a.md'], '  '), ['a.md'])
+})
+
+test('every setting that is not the default has a chip; the defaults have none', () => {
+  const defaults = { newChat: false, plain: false, noLog: false, context: 'delta', historyFile: false }
+  assert.deepEqual(settingChips(defaults), [])
+  const ids = (changes) => settingChips({ ...defaults, ...changes }).map((c) => c.id)
+  assert.deepEqual(ids({ newChat: true, plain: true, noLog: true, context: 'full', historyFile: true }), ['new-chat', 'plain', 'no-log', 'context', 'history-file'])
+  // No conversation, so no file of it.
+  assert.deepEqual(ids({ context: 'none', historyFile: true }), ['context'])
+})
+
+test('the default instructions are listed once', () => {
+  const profiles = [{ name: 'review', json: true }, { name: 'default', description: '説明' }]
+  const listed = profileOptions({ defaultProfile: 'default', profiles })
+  assert.deepEqual(listed.map((o) => [o.value, o.label]), [[DEFAULT_PROFILE, 'default(既定)'], ['review', 'review(JSON)'], ['', 'なし']])
+  assert.equal(listed[0].title, '説明')
+  // Without a default, "none" is what the default means.
+  assert.deepEqual(profileOptions({ defaultProfile: '', profiles: [] }).map((o) => o.label), ['なし(既定)'])
+  assert.match(profileOptions({ defaultProfile: 'gone', profiles })[0].label, /gone.*見つかりません/)
+  assert.equal(savedProfile('review', listed), 'review')
+  assert.equal(savedProfile('default', listed), DEFAULT_PROFILE)
+  assert.equal(savedProfile(undefined, listed), DEFAULT_PROFILE)
+})
+
+test('a question put back never replaces what is being written, and its files come with it', async () => {
+  assert.equal(restoreDraft('', '前の質問'), '前の質問')
+  assert.equal(restoreDraft('書きかけ\n', '前の質問'), '書きかけ\n前の質問')
+  const { engine } = engineFor(simpleWindow().call)
+  const entry = await engine.ask({ question: 'q', files: ['none.md'] }).done
+  assert.equal(entry.stage, 'failed')
+  assert.deepEqual(entry.picked, ['none.md'])
+})
+
+test('a reply that fits is shown to its end, a longer one from its first line', () => {
+  assert.equal(scrollTarget({ replyTop: 900, viewport: 400, total: 1200 }), 800)
+  assert.equal(scrollTarget({ replyTop: 900, viewport: 400, total: 3000 }), 888)
+  assert.equal(scrollTarget({ replyTop: Infinity, viewport: 400, total: 3000 }), 2600)
+  assert.equal(scrollTarget({ replyTop: 20, viewport: 400, total: 300 }), 0)
+})
+
+test('the suggested file name comes from the day and the question, and can be saved', async () => {
+  const at = new Date(2026, 0, 2, 12).getTime()
+  const name = (question, reply = 'x') => saveName({ question, at, reply })
+  assert.equal(name('設計の弱いところは?\n2 行目'), '2026-01-02-設計の弱いところは.md')
+  assert.equal(name('@docs/a.md を "要約" して: <b>|*'), '2026-01-02-docs-a.md-を-要約-して-b.md')
+  assert.equal(name('???'), '2026-01-02-返答.md')
+  assert.equal(name('../../x'), '2026-01-02-x.md')
+  assert.equal(name('抽出', '```json\n{}\n```'), '2026-01-02-抽出.json')
+  assert.ok([...name('あ'.repeat(500))].length < 50)
+  const { engine, base, entry } = await answeredEngine()
+  try {
+    for (const q of ['a/b\\c:d*e?f"g<h>i|j. ', 'con', '.git', '改行\n', '😀 絵文字', '…']) {
+      const path = name(q)
+      assert.deepEqual(await engine.save({ id: entry.id, path, overwrite: true }), { saved: true, path }, q)
+    }
+  } finally {
     rmSync(base, { recursive: true, force: true })
   }
 })

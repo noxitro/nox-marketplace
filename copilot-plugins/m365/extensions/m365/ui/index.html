@@ -8,21 +8,48 @@
   <meta name="theme-color" content="#1b1c1e" media="(prefers-color-scheme: dark)">
   <title>M365 Copilot</title>
   <link rel="stylesheet" href="style.css">
-  <script src="app.js" defer></script>
+  <script src="app.js" type="module"></script>
 </head>
 <body>
   <header class="top">
     <h1 translate="no">M365 Copilot</h1>
     <span id="connection" class="connection" role="status" aria-live="polite">接続しています…</span>
+    <button type="button" id="new-chat" aria-pressed="false" title="次の質問は Microsoft 365 Copilot の新しいチャットで、会話全体の要約を添えて送ります">新しいチャット</button>
+    <button type="button" id="menu-button" aria-expanded="false" aria-controls="menu" aria-label="設定とその他" title="設定とその他"><span aria-hidden="true">⋯</span></button>
+    <section id="menu" class="menu" hidden aria-label="設定とその他">
+      <h2>送り方</h2>
+      <label class="check"><input type="checkbox" id="plain" name="plain"> 指示を付けない(返答の指示と添付を使わず、質問と会話の要約だけを送る)</label>
+      <label class="check"><input type="checkbox" id="no-log" name="no-log"> 記録に残さない(質問と返答をセッションの記録に書かず、この画面にだけ出す)</label>
+      <label class="check"><input type="checkbox" id="history-file" name="history-file"> 会話をファイル(chat-history.md)にして添付する</label>
+      <label class="field inline">
+        <span>会話の要約</span>
+        <select id="context" name="context">
+          <option value="delta">前回からの差分(既定)</option>
+          <option value="full">全体を添え直す</option>
+          <option value="none">添えない</option>
+        </select>
+      </label>
+      <h2>送る前の確認</h2>
+      <div><button type="button" id="preview-button">プレビュー</button></div>
+      <details class="diagnostics">
+        <summary>診断</summary>
+        <p>送れないときに、M365 Copilot のウィンドウから見えているものと、読み込んだ m365.json を確かめます(読むだけで、ウィンドウは前に出しません)。</p>
+        <button type="button" id="inspect">UI 要素を確認</button>
+        <pre id="inspect-out" hidden></pre>
+        <pre id="profile-info" hidden></pre>
+      </details>
+    </section>
   </header>
 
   <main id="thread" class="thread" aria-live="polite" aria-label="このセッションのやり取り">
     <p id="empty" class="empty">質問を下の欄に入れて送ると、ここに返答が出ます。会話の要約を添えて、Microsoft 365 Copilot のデスクトップアプリに送ります。</p>
   </main>
 
-  <section id="status" class="status" hidden role="status" aria-live="polite">
-    <span class="spinner" aria-hidden="true"></span>
-    <span id="status-text"></span>
+  <section id="status" class="status" hidden aria-label="進み具合">
+    <span class="status-what">
+      <span class="spinner" aria-hidden="true"></span>
+      <span><span id="status-text" role="status" aria-live="polite"></span><span id="status-detail"></span></span>
+    </span>
     <span class="status-actions">
       <button type="button" id="now" hidden>すぐ送る</button>
       <button type="button" id="cancel" hidden>取り消す</button>
@@ -80,56 +107,26 @@
   </section>
 
   <form id="composer" class="composer" autocomplete="off">
-    <p id="notice" class="notice" hidden></p>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <ul id="chips" class="chips" aria-label="次の送信に効く設定と添付"></ul>
     <label for="question" class="visually-hidden">質問</label>
-    <textarea id="question" name="question" rows="4" placeholder="例: この設計の弱いところは? (Ctrl+Enter で送信。@docs/a.md でファイルも添付)…"></textarea>
-
-    <div class="row">
-      <label class="field">
-        <span>プロファイル</span>
+    <textarea id="question" name="question" rows="2" placeholder="質問を入力(Ctrl+Enter で送信。@docs/a.md でも添付)…"></textarea>
+    <div id="attach-row" class="file-pick" hidden>
+      <label for="file-input" class="visually-hidden">添付するファイル(作業フォルダからのパス)</label>
+      <input id="file-input" name="file" list="file-list" spellcheck="false" autocapitalize="off" placeholder="例: docs/notes.md…">
+      <button type="button" id="file-add">追加</button>
+      <datalist id="file-list"></datalist>
+    </div>
+    <div class="actions">
+      <button type="button" id="attach" aria-expanded="false" aria-controls="attach-row"><span aria-hidden="true">+ </span>添付</button>
+      <label class="field inline instructions">
+        <span>返答の指示</span>
         <select id="profile" name="profile"></select>
       </label>
-      <div class="field files">
-        <label for="file-input">添付</label>
-        <span class="file-pick">
-          <input id="file-input" name="file" list="file-list" spellcheck="false" autocapitalize="off" placeholder="例: docs/notes.md…">
-          <button type="button" id="file-add">追加</button>
-        </span>
-        <datalist id="file-list"></datalist>
-      </div>
-    </div>
-    <ul id="file-chips" class="chips" aria-label="添付するファイル"></ul>
-
-    <details class="options">
-      <summary>送り方</summary>
-      <label class="check"><input type="checkbox" id="plain"> 指示を付けない(プロファイルと添付を使わず、質問と会話の要約だけを送る)</label>
-      <label class="check"><input type="checkbox" id="no-log"> 記録に残さない(質問と返答をセッションの記録に書かず、この画面にだけ出す)</label>
-      <label class="field inline">
-        <span>会話の要約</span>
-        <select id="context" name="context">
-          <option value="delta">前回からの差分(既定)</option>
-          <option value="full">全体を添え直す</option>
-          <option value="none">添えない</option>
-        </select>
-      </label>
-      <label class="check"><input type="checkbox" id="history-file"> 会話をファイル(chat-history.md)にして添付する</label>
-    </details>
-
-    <div class="actions">
-      <button type="button" id="new-chat" aria-pressed="false" title="次の質問は Microsoft 365 Copilot の新しいチャットで、会話全体の要約を添えて送ります">新しいチャット</button>
       <span class="spacer"></span>
-      <button type="button" id="preview-button">プレビュー</button>
       <button type="submit" id="send" class="primary">送信</button>
     </div>
     <p id="form-error" class="form-error" role="alert" hidden></p>
   </form>
-
-  <details class="diagnostics">
-    <summary>診断</summary>
-    <p>送れないときに、M365 Copilot のウィンドウから見えているものと、読み込んだ m365.json を確かめます(読むだけで、ウィンドウは前に出しません)。</p>
-    <button type="button" id="inspect">UI 要素を確認</button>
-    <pre id="inspect-out" hidden></pre>
-    <pre id="profile-info" hidden></pre>
-  </details>
 </body>
 </html>

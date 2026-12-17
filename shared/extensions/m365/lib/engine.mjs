@@ -434,7 +434,7 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
     const prompt = composePrompt(text, plan, [instructionBlock(name, profile, { full, replaces }), attachmentBlock(files)], {
       attachedAs: historyFile ? HISTORY_FILE_NAME : undefined,
     })
-    const head = [fresh ? '新しいチャット' : 'いまのチャット', name ? `プロファイル ${name}` : 'プロファイルなし']
+    const head = [fresh ? '新しいチャット' : 'いまのチャット', name ? `返答の指示 ${name}` : '返答の指示なし']
     if (plan.summarized) head.push('CLI の要約を使用')
     if (files.length) head.push(`添付 ${files.map((f) => f.path).join('、')}`)
     return {
@@ -494,6 +494,8 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
       noLog: req.noLog,
       newChat: false,
       files: [],
+      // What was picked on the screen, to give back if the question does not go.
+      picked: req.files,
       stage: 'prepare',
       waitingIdle: false,
       reply: '',
