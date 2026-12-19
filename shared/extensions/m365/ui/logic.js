@@ -13,6 +13,7 @@ export function withPending(files, typed) {
 /**
  * The settings in effect that differ from the built-in defaults, as { id, label } chips. They
  * stay set while the menu that holds them is closed, so the page shows them by the question.
+ * Whether the conversation goes at all is shown with what goes (attachLines), not here.
  */
 export function settingChips({ newChat, plain, noLog, context, historyFile }) {
   const chips = []
@@ -20,32 +21,94 @@ export function settingChips({ newChat, plain, noLog, context, historyFile }) {
   if (plain) chips.push({ id: 'plain', label: '指示を付けない' })
   if (noLog) chips.push({ id: 'no-log', label: '記録に残さない' })
   if (context === 'full') chips.push({ id: 'context', label: '会話の全体を添える' })
-  if (context === 'none') chips.push({ id: 'context', label: '会話を添えない' })
   // Without a conversation there is no file either.
   if (historyFile && context !== 'none') chips.push({ id: 'history-file', label: '会話をファイルで添付' })
   return chips
 }
 
 /**
- * The choices of reply instructions as { value, label, title }. The default one is listed once,
- * marked as the default; without a default, "none" is the default.
+ * The modes to choose from, in the order the extension lists them, as { value, label, title,
+ * question, diff }. The default one is marked; "none" comes last. Without a default, "none" is
+ * the default.
  */
-export function profileOptions({ defaultProfile, profiles }) {
+export function modeOptions({ defaultProfile, profiles }) {
   const option = (p, isDefault) => {
-    const tags = [isDefault ? '既定' : '', p.json ? 'JSON' : '', p.newChat ? '毎回新しいチャット' : '', p.project ? 'リポジトリ' : ''].filter(Boolean)
-    return { value: isDefault ? DEFAULT_PROFILE : p.name, label: `${p.name}${tags.length ? `(${tags.join('・')})` : ''}`, title: p.description || '' }
+    const tags = [p.json ? 'JSON' : '', p.newChat ? '毎回新しいチャット' : '', p.project ? 'リポジトリ' : ''].filter(Boolean)
+    return {
+      value: isDefault ? DEFAULT_PROFILE : p.name,
+      label: tags.length ? `${p.name}(${tags.join('・')})` : p.name,
+      title: [p.description || '', isDefault ? '(既定)' : ''].filter(Boolean).join(' '),
+      question: p.question || '',
+      diff: Boolean(p.diff),
+    }
   }
   const byDefault = profiles.find((p) => p.name === defaultProfile)
-  const others = profiles.filter((p) => p !== byDefault).map((p) => option(p, false))
-  if (byDefault) return [option(byDefault, true), ...others, { value: '', label: 'なし', title: '' }]
+  const none = { value: '', label: '指示なし', title: '定型の指示を付けずに、質問と会話を送ります', question: '', diff: false }
+  const list = profiles.map((p) => option(p, p === byDefault))
+  if (byDefault) return [...list, none]
   // A default that names no profile stays a choice of its own: sending with it says what is wrong.
-  if (defaultProfile) return [{ value: DEFAULT_PROFILE, label: `${defaultProfile}(既定・見つかりません)`, title: '' }, ...others, { value: '', label: 'なし', title: '' }]
-  return [{ value: DEFAULT_PROFILE, label: 'なし(既定)', title: '' }, ...others]
+  if (defaultProfile) return [{ ...none, value: DEFAULT_PROFILE, label: `${defaultProfile}(見つかりません)`, title: '' }, ...list, none]
+  return [...list, { ...none, value: DEFAULT_PROFILE }]
 }
 
 /** The choice to show for a remembered value; what no longer exists falls back to the default. */
 export function savedProfile(saved, options) {
   return options.some((o) => o.value === saved) ? saved : DEFAULT_PROFILE
+}
+
+const count = (n) => Number(n ?? 0).toLocaleString('ja-JP')
+
+/**
+ * What goes with the question, one line each for the conversation and the changes, from what
+ * the extension reported (api/attachments). { id, on, text, title, warn }: `on` says whether
+ * it can be taken off (true) or put back (false); null when it can be neither.
+ */
+export function attachLines(info) {
+  if (!info) return []
+  const lines = []
+  const h = info.history
+  if (h) {
+    if (!h.on) lines.push({ id: 'history', on: false, text: '会話: 添えない', title: '会話の履歴を添えずに送ります', warn: false })
+    else {
+      const parts = [h.turns ? `会話 ${count(h.turns)} 件・${count(h.chars)} 字` : h.mode === 'delta' ? '会話: 前回から新しい分なし' : '会話: まだありません']
+      if (h.omitted) parts.push(`古い ${count(h.omitted)} 件は省略`)
+      if (h.summarized) parts.push('CLI の要約を含む')
+      if (h.asFile) parts.push('ファイルで添付')
+      lines.push({
+        id: 'history',
+        on: true,
+        text: parts.join('・'),
+        title: h.mode === 'delta' ? '前回送った後の会話だけを添えます' : 'このセッションの会話を、上限に収まるよう新しい順に添えます',
+        warn: Boolean(h.omitted),
+      })
+    }
+  }
+  const d = info.diff
+  if (d) {
+    if (!d.on) lines.push({ id: 'diff', on: false, text: '変更: 添えない', title: '作業フォルダの変更(git diff)を添えずに送ります', warn: false })
+    else if (!d.available) lines.push({ id: 'diff', on: true, text: `変更: 添えられません(${d.reason || '理由不明'})`, title: '', warn: true })
+    else if (!d.files && !d.omitted && !d.held?.length) lines.push({ id: 'diff', on: true, text: '変更: 最後のコミットから変更なし', title: '', warn: false })
+    else {
+      const parts = [`変更 ${count(d.files)} ファイル・${count(d.chars)} 字`]
+      if (d.truncated) parts.push(`切り詰め(全体 ${count(d.totalChars)} 字)`)
+      if (d.held?.length) parts.push(`${d.held.length} ファイルは機密を含みうるため載せない`)
+      lines.push({
+        id: 'diff',
+        on: true,
+        text: parts.join('・'),
+        title: [d.truncated ? '上限に収まらない部分は省きました。上限は M365_COPILOT_DIFF_MAX_CHARS で変えられます' : '', d.held?.length ? `載せないファイル: ${d.held.join('、')}` : '']
+          .filter(Boolean)
+          .join('\n'),
+        warn: Boolean(d.truncated),
+      })
+    }
+  }
+  return lines
+}
+
+/** The hint in the empty question box: what an empty box asks, in the chosen mode. */
+export function questionHint(option) {
+  return option?.question ? `空のまま送ると「${option.question}」と頼みます。補足があれば書いてください(Ctrl+Enter で送信)…` : '質問を入力(Ctrl+Enter で送信。@docs/a.md でも添付)…'
 }
 
 /** A question put back into the box: after what is being written there, never over it. */

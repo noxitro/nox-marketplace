@@ -874,10 +874,20 @@ test('a broken m365.json stops profile sends, and the screen lists the profiles'
   try {
     const list = await t.handlers.engine.profiles()
     assert.equal(list.defaultProfile, 'plain')
-    assert.deepEqual(list.profiles, [
-      { name: 'plain', description: '', json: false, newChat: false, project: true },
-      { name: 'review', description: 'レビュー', json: true, newChat: false, project: true },
+    const fromFile = list.profiles.filter((p) => !p.builtin)
+    assert.deepEqual(fromFile, [
+      { name: 'plain', description: '', json: false, newChat: false, project: true, builtin: false, diff: false, question: '' },
+      { name: 'review', description: 'レビュー', json: true, newChat: false, project: true, builtin: false, diff: false, question: '' },
     ])
+    // The modes that come with the extension are listed first; the file's default wins.
+    assert.deepEqual(
+      list.profiles.filter((p) => p.builtin).map((p) => [p.name, p.diff, Boolean(p.question)]),
+      [
+        ['レビュー', true, true],
+        ['質問', true, false],
+        ['要約', true, true],
+      ]
+    )
     assert.ok(list.sources.some((s) => s.endsWith('m365.json')) && list.problems.length === 0, JSON.stringify(list))
     await t.handlers.m365({ args: '--profile nope 質問' })
     assert.ok(t.logs.at(-1).level === 'error' && t.logs.at(-1).message.includes('nope'))

@@ -33,6 +33,7 @@ export function createScreen({ engine, config, uiDir, startServer = defaultStart
       return { entry }
     }),
     preview: guard((body) => engine.preview(body)),
+    attachments: guard((body) => engine.attachments(body)),
     profiles: guard(() => engine.profiles()),
     files: guard(() => engine.files()),
     save: guard((body) => engine.save(body)),

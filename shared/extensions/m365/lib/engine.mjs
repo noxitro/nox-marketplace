@@ -18,9 +18,11 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { attachmentBlock, isFile, listTextFiles, readAttachments } from './attachments.mjs'
+import { collectDiff as defaultCollectDiff, diffBlock } from './diff.mjs'
 import { ASK_PREFIX, RAW_ASK_PREFIX, REPLY_PREFIX, composeHistoryFile, composePrompt, extractTurns, planContext } from './history.mjs'
 import { SaveError, composeHandoff, saveReply } from './handoff.mjs'
 import { normalizeRequest } from './options.mjs'
+import { BUILTIN_DEFAULT, BUILTIN_MODES } from './modes.mjs'
 import { configPaths, instructionBlock, loadProfiles, parseJsonReply } from './profiles.mjs'
 import { createStabilityTracker, pickReply } from './reply.mjs'
 
@@ -49,6 +51,23 @@ export class Stop extends Error {}
 
 /** Stopped because another question is still going; the same request can work later. */
 export class Busy extends Stop {}
+
+/** What the driver's refusals mean to the user. Nothing is answered or pressed for them. */
+const HUMAN_CHECK = (what) =>
+  `M365 Copilot のウィンドウに、人の操作を確かめる画面が出ています(${what})。送信を止めました。この拡張は、この確認に答えたり通したりしません。M365 Copilot のアプリで確認を済ませてから、もう一度送ってください。`
+const DIALOG = (what) => `M365 Copilot のウィンドウにダイアログが開いています(${what})。送信を止めました。アプリでダイアログに答えてから、もう一度送ってください。`
+/** The same, seen after the prompt went: the reply is no longer read. */
+const HUMAN_CHECK_AFTER = (what) =>
+  `返答を待つ間に、M365 Copilot のウィンドウに人の操作を確かめる画面が出たため、返答の読み取りをやめました(${what})。この拡張は、この確認に答えたり通したりしません。質問は送信済みです。返答は M365 Copilot のアプリで確かめてください。`
+const DIALOG_AFTER = (what) =>
+  `返答を待つ間に、M365 Copilot のウィンドウにダイアログが開いたため、返答の読み取りをやめました(${what})。質問は送信済みです。アプリでダイアログに答え、返答はアプリで確かめてください。`
+
+/** The driver's error, with the reason it stopped for the user to read when it is one of those. */
+function explain(error) {
+  if (error?.code === 'human_check') return new Stop(HUMAN_CHECK(error.message.match(/\((.*)\)/)?.[1] ?? '確認の画面'))
+  if (error?.code === 'dialog_open') return new Stop(DIALOG(error.message.match(/\((.*)\)/)?.[1] ?? '名前のないダイアログ'))
+  return error
+}
 
 /**
  * The session's working directory and git root, from the newest event that carries them.
@@ -113,7 +132,16 @@ function mentions(question, base) {
  * @param clock     injectable for tests
  * @param onChange  hears every change to a question's entry (for the screen)
  */
-export function createEngine({ session, call, config, env = process.env, cwd = process.cwd(), clock = { now: () => Date.now(), sleep }, onChange = () => {} }) {
+export function createEngine({
+  session,
+  call,
+  config,
+  env = process.env,
+  cwd = process.cwd(),
+  clock = { now: () => Date.now(), sleep },
+  onChange = () => {},
+  collectDiff = defaultCollectDiff,
+}) {
   // Plain and profile questions talk to the same Microsoft 365 Copilot chat, so they share
   // what it knows. Kept in memory only: after a restart the next send starts a new chat with
   // the full summary, the safe choice when nobody knows what the window shows.
@@ -203,6 +231,7 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
         facts.push(`M365 Copilot の目印(M365_COPILOT_APP_ID に合う要素): ${result.signature ? 'あり' : 'なし(このままでは送信しません)'}`)
       }
       if (result.dialog) facts.push(`開いているダイアログ: ${result.dialog}(アプリで答えるまで送信できません)`)
+      if (result.blocked) facts.push(`人の操作を確かめる画面: ${result.blocked}(アプリで確認を済ませるまで送信しません。M365_COPILOT_BLOCK に合った名前です)`)
       if ((result.candidates ?? []).length > 1) {
         facts.push(`タイトルの合うウィンドウが複数あります(このままでは送信しません): ${result.candidates.join('、')}`)
       }
@@ -326,6 +355,9 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
       if (shot.minimized) {
         throw new Stop('M365 Copilot のウィンドウが最小化されたので、返答の読み取りをやめました(最小化したままでは読めません)。返答は M365 Copilot のウィンドウで確認してください。')
       }
+      // The prompt has gone; what the window asks for now is for the person to answer.
+      if (shot.blocked) throw new Stop(HUMAN_CHECK_AFTER(shot.blocked))
+      if (shot.dialog) throw new Stop(DIALOG_AFTER(shot.dialog))
       structured ||= shot.replies > 0
       generating = Boolean(shot.generating)
       sawGenerating ||= generating
@@ -353,7 +385,34 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
 
   function readProfiles(events) {
     const dirs = sessionDirs(events, cwd)
-    return { dirs, ...loadProfiles(configPaths({ env, root: dirs.root })) }
+    return { dirs, ...loadProfiles(configPaths({ env, root: dirs.root }), undefined, { builtins: BUILTIN_MODES, builtinDefault: BUILTIN_DEFAULT }) }
+  }
+
+  /** How much of the conversation goes with a question. */
+  const historyInfo = (plan, historyFile) => ({
+    on: plan.mode !== 'raw',
+    mode: plan.mode,
+    turns: plan.kept,
+    omitted: plan.omitted,
+    chars: [...plan.context].length,
+    summarized: plan.summarized,
+    asFile: Boolean(historyFile),
+  })
+
+  /** How much of the changes goes with a question. */
+  const diffInfo = (on, diff) => {
+    if (!on) return { on: false }
+    if (!diff?.available) return { on: true, available: false, reason: diff?.reason ?? '' }
+    return {
+      on: true,
+      available: true,
+      files: diff.files.length,
+      chars: diff.chars,
+      totalChars: diff.totalChars,
+      truncated: diff.truncated,
+      omitted: diff.omitted.length,
+      held: diff.held,
+    }
   }
 
   /** The profiles from m365.json, for the screen's list. */
@@ -367,6 +426,10 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
         json: all[name].response?.format === 'json',
         newChat: Boolean(all[name].newChat),
         project: origins[name]?.origin === 'project',
+        builtin: origins[name]?.origin === 'builtin',
+        // What goes with it unless the screen says otherwise, and what an empty box asks.
+        diff: Boolean(all[name].attach?.diff),
+        question: all[name].question ?? '',
       })),
       sources,
       problems,
@@ -383,7 +446,7 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
    * Everything a question needs before it can go: the prompt, and how it relates to the chat.
    * Throws Stop when it cannot go (a broken m365.json, a missing file...).
    */
-  async function compose(req) {
+  async function compose(req, { forInfo = false } = {}) {
     const events = await session.getEvents()
     const turns = extractTurns(events)
     const newestId = turns.length ? turns[turns.length - 1].id : undefined
@@ -397,7 +460,8 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
       const prompt = composePrompt(req.question, plan, [], { attachedAs: historyFile ? HISTORY_FILE_NAME : undefined })
       const head = [fresh ? '新しいチャット' : 'いまのチャット', '指示なし']
       if (plan.summarized) head.push('CLI の要約を使用')
-      return { prefix: RAW_ASK_PREFIX, question: req.question, prompt, fresh, mode: plan.mode, newestId, historyFile, head, json: null, files: [] }
+      const attach = { history: historyInfo(plan, historyFile), diff: { on: false } }
+      return { prefix: RAW_ASK_PREFIX, question: req.question, prompt, fresh, mode: plan.mode, newestId, historyFile, head, json: null, files: [], attach }
     }
 
     const { dirs, profiles: all, defaultProfile, problems } = readProfiles(events)
@@ -408,7 +472,10 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
     const profile = name ? all[name] : undefined
 
     const named = mentions(req.question, dirs.cwd)
-    const text = named.text
+    // An empty box asks the mode's own question (a review, a summary).
+    const text = named.text || profile?.question?.trim() || ''
+    // What goes with a question can be shown before one is written.
+    if (!text && !forInfo) throw new Stop('質問を入力してください。')
     // The same file given twice (picked and named with @) is attached once.
     const seen = new Set()
     const paths = [...req.files, ...named.files].filter((p) => !seen.has(resolve(dirs.cwd, p)) && seen.add(resolve(dirs.cwd, p)))
@@ -427,16 +494,21 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
       question: text,
     })
     const historyFile = asFile ? composeHistoryFile(plan) : ''
+    // The changes in the working folder, when the mode takes them and the screen did not take
+    // them off.
+    const wantDiff = req.diff ?? Boolean(profile?.attach?.diff)
+    const diff = wantDiff ? await collectDiff(dirs.cwd, { maxChars: config.diffBudget }) : null
     const key = name ? JSON.stringify([name, profile]) : null
     const full = fresh || chat.instructed !== key
     // Instructions from another profile are still in this chat; say they no longer hold.
     const replaces = !fresh && chat.instructed !== null && chat.instructed !== key
-    const prompt = composePrompt(text, plan, [instructionBlock(name, profile, { full, replaces }), attachmentBlock(files)], {
+    const prompt = composePrompt(text, plan, [instructionBlock(name, profile, { full, replaces }), attachmentBlock(files), diffBlock(diff)], {
       attachedAs: historyFile ? HISTORY_FILE_NAME : undefined,
     })
-    const head = [fresh ? '新しいチャット' : 'いまのチャット', name ? `返答の指示 ${name}` : '返答の指示なし']
+    const head = [fresh ? '新しいチャット' : 'いまのチャット', name ? `モード ${name}` : '指示なし']
     if (plan.summarized) head.push('CLI の要約を使用')
     if (files.length) head.push(`添付 ${files.map((f) => f.path).join('、')}`)
+    if (diff?.available && diff.files.length) head.push(`変更 ${diff.files.length} ファイル${diff.truncated ? '(切り詰め)' : ''}`)
     return {
       prefix: ASK_PREFIX,
       question: text,
@@ -450,13 +522,29 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
       files: files.map((f) => f.path),
       json: profile?.response?.format === 'json' ? profile.response.schema : null,
       onSent: () => (chat.instructed = key),
+      attach: { history: historyInfo(plan, historyFile), diff: diffInfo(wantDiff, diff) },
+    }
+  }
+
+  /**
+   * What would go with a question as it stands, for the screen to show by the question box:
+   * how much of the conversation and of the changes, and whether either was cut short.
+   */
+  async function attachments(input) {
+    const req = normalizeRequest(input)
+    try {
+      const plan = await compose(req, { forInfo: true })
+      return { ...plan.attach, question: plan.question, chars: [...plan.prompt].length, problem: '' }
+    } catch (error) {
+      if (!(error instanceof Stop)) throw error
+      return { history: null, diff: null, question: '', chars: 0, problem: error.message }
     }
   }
 
   /** What a question would send, without sending it (what --dry did). */
   async function preview(input) {
     const req = normalizeRequest(input)
-    if (!req.question) throw new Stop('質問を入力してください。')
+    if (!req.question && req.plain) throw new Stop('質問を入力してください。')
     const plan = await compose(req)
     return {
       head: [`${[...plan.prompt].length} 文字`, ...plan.head],
@@ -481,7 +569,8 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
    */
   function ask(input) {
     const req = normalizeRequest(input)
-    if (!req.question) throw new Stop('質問を入力してください。')
+    // Without instructions there is no mode, and so no question of its own.
+    if (!req.question && req.plain) throw new Stop('質問を入力してください。')
     if (busy) throw new Busy('前の質問の返答を待っています。終わってから送ってください。')
     busy = true
     pinned = 0
@@ -494,6 +583,7 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
       noLog: req.noLog,
       newChat: false,
       files: [],
+      attach: null,
       // What was picked on the screen, to give back if the question does not go.
       picked: req.files,
       stage: 'prepare',
@@ -514,8 +604,10 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
         await writeFile(control.stage, '', 'utf8')
         await writeFile(control.control, '', 'utf8')
         const plan = await compose(req)
+        entry.question = plan.question
         entry.newChat = Boolean(plan.fresh)
         entry.files = plan.files
+        entry.attach = plan.attach
         if (!req.plain) entry.profile = plan.profileName
         const got = await exchange(entry, { ...plan, noLog: req.noLog })
         Object.assign(entry, present(got, plan.json))
@@ -527,8 +619,9 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
           entry.stage = 'cancelled'
           entry.error = '操作が止まるのを待っている間に取り消しました。何も送っていません。'
         } else {
+          const why = explain(error)
           entry.stage = 'failed'
-          entry.error = error instanceof Stop ? error.message : `送信に失敗しました: ${error?.message ?? error}`
+          entry.error = why instanceof Stop ? why.message : `送信に失敗しました: ${why?.message ?? why}`
         }
       } finally {
         entry.waitingIdle = false
@@ -592,6 +685,7 @@ export function createEngine({ session, call, config, env = process.env, cwd = p
   return {
     ask,
     preview,
+    attachments,
     profiles,
     files,
     save,

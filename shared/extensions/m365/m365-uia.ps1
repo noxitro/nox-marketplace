@@ -297,6 +297,28 @@ public static long IdleMilliseconds() {
         return ''
     }
 
+    # A check that a person is there (a "not a robot" box, a verification page). Looked for
+    # in the names of the elements such a check is made of, not in the chat text, so that a
+    # question or reply about such checks does not count. Returns the name found, or ''.
+    # Nothing here answers the check: the send stops, and the person deals with it in the app.
+    function Find-Block($window) {
+        $pattern = Get-Pattern 'block'
+        if (-not $pattern) { return '' }
+        $conds = @()
+        foreach ($type in @($CT::CheckBox, $CT::Window, $CT::Document, $CT::Pane, $CT::Image, $CT::Hyperlink, $CT::Button)) {
+            $conds += New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $type)
+        }
+        # One walk of the tree for all of them: this runs on every look while a reply is awaited.
+        $any = New-Object System.Windows.Automation.OrCondition(, [System.Windows.Automation.Condition[]]$conds)
+        foreach ($el in $window.FindAll($Scope::Descendants, $any)) {
+            try {
+                $name = $el.Current.Name
+                if ($name -and ($name -match $pattern)) { return [string]$name }
+            } catch { }
+        }
+        return ''
+    }
+
     # Whether the page has drawn anything a person could press or type into.
     function Test-PageBuilt($window) {
         [System.Windows.Automation.Condition[]]$either = @(
@@ -544,12 +566,13 @@ public static long IdleMilliseconds() {
 
     # Nothing is pressed or typed in a window that is not the Microsoft 365 Copilot page.
     function Assert-Page($window, $box) {
-        if (-not $box) {
-            # Name the dialog that hides the box: the user has to answer it, and changing a
-            # pattern would not help.
-            $dialog = Find-Dialog $window
-            if ($dialog) { Fail 'dialog_open' "A dialog is open in the Microsoft 365 Copilot window ($dialog). Answer it in the app, then try again. Nothing was sent." }
-        }
+        $block = Find-Block $window
+        if ($block) { Fail 'human_check' "The Microsoft 365 Copilot window asks to confirm that a person is there ($block). Nothing was sent." }
+        # Name the dialog: the user has to answer it, and changing a pattern would not help.
+        # Also with the message box in sight: what the dialog wants is not known, and keys
+        # sent now could answer it.
+        $dialog = Find-Dialog $window
+        if ($dialog) { Fail 'dialog_open' "A dialog is open in the Microsoft 365 Copilot window ($dialog). Answer it in the app, then try again. Nothing was sent." }
         if (-not (Test-AppSignature $window $box)) {
             Fail 'not_m365' "This window does not look like Microsoft 365 Copilot: nothing in it has an id matching $(Get-Pattern 'app'). Nothing was sent. Check the window with the UI check in the m365 screen; if it is the right one, set M365_COPILOT_APP_ID (off turns this check off)."
         }
@@ -806,13 +829,15 @@ public static long IdleMilliseconds() {
         $replyCount = 0
         $signature = $false
         $dialog = ''
+        $block = ''
         if ($window) {
             $title = $window.Current.Name
             $replyCount = (Find-Replies $window).Count
             $signature = Test-AppSignature $window (Find-Input $window)
             $dialog = Find-Dialog $window
+            $block = Find-Block $window
         }
-        Write-Result @{ ok = $true; window = $title; windows = @($titles); elements = @($elements); replies = $replyCount; candidates = @($labels); signature = $signature; dialog = $dialog }
+        Write-Result @{ ok = $true; window = $title; windows = @($titles); elements = @($elements); replies = $replyCount; candidates = @($labels); signature = $signature; dialog = $dialog; blocked = $block }
         exit 0
     }
 
@@ -853,7 +878,7 @@ public static long IdleMilliseconds() {
         # What the newest user message says: the caller checks it is the prompt just sent.
         $userText = ''
         if ($lastUser) { $userText = Get-ElementText $window $lastUser.element }
-        Write-Result @{ ok = $true; window = $window.Current.Name; text = (Get-WindowText $window); generating = [bool]$stop; replies = $replyIds.Count; replyIds = @($replyIds); replyId = $replyId; reply = $replyText; userIds = @($userIds); userText = $userText; replyAfterUser = $replyAfterUser; minimized = $false }
+        Write-Result @{ ok = $true; window = $window.Current.Name; blocked = (Find-Block $window); dialog = (Find-Dialog $window); text = (Get-WindowText $window); generating = [bool]$stop; replies = $replyIds.Count; replyIds = @($replyIds); replyId = $replyId; reply = $replyText; userIds = @($userIds); userText = $userText; replyAfterUser = $replyAfterUser; minimized = $false }
         exit 0
     }
 

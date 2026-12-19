@@ -18,7 +18,7 @@
     <button type="button" id="menu-button" aria-expanded="false" aria-controls="menu" aria-label="設定とその他" title="設定とその他"><span aria-hidden="true">⋯</span></button>
     <section id="menu" class="menu" hidden aria-label="設定とその他">
       <h2>送り方</h2>
-      <label class="check"><input type="checkbox" id="plain" name="plain"> 指示を付けない(返答の指示と添付を使わず、質問と会話の要約だけを送る)</label>
+      <label class="check"><input type="checkbox" id="plain" name="plain"> 指示を付けない(モードの指示、変更、ファイルを使わず、質問と会話の要約だけを送る)</label>
       <label class="check"><input type="checkbox" id="no-log" name="no-log"> 記録に残さない(質問と返答をセッションの記録に書かず、この画面にだけ出す)</label>
       <label class="check"><input type="checkbox" id="history-file" name="history-file"> 会話をファイル(chat-history.md)にして添付する</label>
       <label class="field inline">
@@ -42,7 +42,7 @@
   </header>
 
   <main id="thread" class="thread" aria-live="polite" aria-label="このセッションのやり取り">
-    <p id="empty" class="empty">質問を下の欄に入れて送ると、ここに返答が出ます。会話の要約を添えて、Microsoft 365 Copilot のデスクトップアプリに送ります。</p>
+    <p id="empty" class="empty">下でモードを選んで「送信」を押すと、このセッションの会話と作業フォルダの変更を添えて Microsoft 365 Copilot のデスクトップアプリに送り、返答をここに出します。アプリが前に出るのは、入力と送信の間だけです。</p>
   </main>
 
   <section id="status" class="status" hidden aria-label="進み具合">
@@ -107,7 +107,13 @@
   </section>
 
   <form id="composer" class="composer" autocomplete="off">
+    <fieldset class="modes">
+      <legend class="visually-hidden">モード</legend>
+      <div id="mode-list" class="mode-list"></div>
+    </fieldset>
+    <p id="mode-note" class="meta mode-note"></p>
     <p id="notice" class="notice" role="status" hidden></p>
+    <ul id="attach-info" class="attach-info" aria-label="一緒に送るもの"></ul>
     <ul id="chips" class="chips" aria-label="次の送信に効く設定と添付"></ul>
     <label for="question" class="visually-hidden">質問</label>
     <textarea id="question" name="question" rows="2" placeholder="質問を入力(Ctrl+Enter で送信。@docs/a.md でも添付)…"></textarea>
@@ -118,12 +124,9 @@
       <datalist id="file-list"></datalist>
     </div>
     <div class="actions">
-      <button type="button" id="attach" aria-expanded="false" aria-controls="attach-row"><span aria-hidden="true">+ </span>添付</button>
-      <label class="field inline instructions">
-        <span>返答の指示</span>
-        <select id="profile" name="profile"></select>
-      </label>
+      <button type="button" id="attach" aria-expanded="false" aria-controls="attach-row"><span aria-hidden="true">+ </span>ファイル</button>
       <span class="spacer"></span>
+      <span id="size" class="meta size"></span>
       <button type="submit" id="send" class="primary">送信</button>
     </div>
     <p id="form-error" class="form-error" role="alert" hidden></p>

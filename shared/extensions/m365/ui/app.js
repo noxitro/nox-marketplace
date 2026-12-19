@@ -1,7 +1,7 @@
 // The m365 screen. Requests go to the extension with fetch (POST api/<name>); the progress of
 // questions comes back as server-sent events (snapshot, entry, prefill). Every text from the
 // extension or Microsoft 365 Copilot is put in with textContent, never as HTML.
-import { DEFAULT_PROFILE, profileOptions, restoreDraft, saveName, savedProfile, scrollTarget, settingChips, withPending } from './logic.js'
+import { DEFAULT_PROFILE, attachLines, modeOptions, questionHint, restoreDraft, saveName, savedProfile, scrollTarget, settingChips, withPending } from './logic.js'
 
 const base = location.pathname.replace(/[^/]*$/, '')
 const $ = (id) => document.getElementById(id)
@@ -16,6 +16,11 @@ let listed = false
 let newChat = false
 let waitingSince = 0
 let lastPrefill = 0
+// The modes offered, and the one chosen (a value of modeOptions()).
+let modes = []
+let mode = DEFAULT_PROFILE
+// Whether the changes go with the question: null leaves it to the mode.
+let diffChoice = null
 
 async function api(name, body = {}) {
   const res = await fetch(`${base}api/${name}`, {
@@ -39,7 +44,7 @@ function el(tag, className, text) {
 
 function saveOptions() {
   const value = {
-    profile: $('profile').value,
+    profile: mode,
     plain: $('plain').checked,
     noLog: $('no-log').checked,
     context: $('context').value,
@@ -65,8 +70,10 @@ function loadOptions(defaults) {
 /** Show what a change of the settings means: the chips, and what "no instructions" turns off. */
 function applySettings() {
   const plain = $('plain').checked
-  for (const id of ['profile', 'attach', 'file-input', 'file-add']) $(id).disabled = plain
+  for (const id of ['attach', 'file-input', 'file-add']) $(id).disabled = plain
+  for (const input of document.querySelectorAll('#mode-list input')) input.disabled = plain
   renderChips()
+  refreshAttach()
 }
 
 function settings() {
@@ -90,15 +97,17 @@ function clearSetting(id) {
 // ------------------------------------------------------------------------------ the request
 
 function request() {
-  const profile = $('profile').value
   const now = settings()
   return {
     ...now,
     question: $('question').value,
-    profile: profile === DEFAULT_PROFILE ? undefined : profile,
+    profile: mode === DEFAULT_PROFILE ? undefined : mode,
     files: now.plain ? [] : files.slice(),
+    ...(diffChoice === null ? {} : { diff: diffChoice }),
   }
 }
+
+const chosenMode = () => modes.find((o) => o.value === mode)
 
 function showFormError(message) {
   $('form-error').textContent = message || ''
@@ -109,6 +118,8 @@ function setNewChat(on) {
   newChat = on
   $('new-chat').setAttribute('aria-pressed', String(on))
   renderChips()
+  // A new chat takes the whole conversation again.
+  refreshAttach()
 }
 
 // ------------------------------------------------------------------------------- files
@@ -174,22 +185,108 @@ function showAttach(open) {
 
 // ---------------------------------------------------------------------------- profiles
 
+/** The mode buttons, with `mode` checked. */
+function renderModes() {
+  const list = $('mode-list')
+  list.replaceChildren(
+    ...modes.map((o) => {
+      const label = el('label', 'mode')
+      const input = Object.assign(document.createElement('input'), { type: 'radio', name: 'mode', value: o.value, checked: o.value === mode })
+      input.disabled = $('plain').checked
+      input.addEventListener('change', () => chooseMode(o.value))
+      label.title = o.title
+      label.append(input, el('span', '', o.label))
+      return label
+    })
+  )
+  showMode()
+}
+
+/** What the chosen mode does, under the buttons, and what an empty box asks. */
+function showMode() {
+  const option = chosenMode()
+  $('mode-note').textContent = $('plain').checked ? '「指示を付けない」の間は、モードを使いません。' : (option?.title ?? '')
+  $('question').placeholder = questionHint($('plain').checked ? null : option)
+}
+
+function chooseMode(value) {
+  mode = value
+  // Each mode says for itself whether the changes go.
+  diffChoice = null
+  showMode()
+  saveOptions()
+  refreshAttach()
+}
+
 async function loadProfiles(saved) {
-  const select = $('profile')
   try {
     const info = await api('profiles')
-    const options = profileOptions(info)
-    select.replaceChildren(...options.map((o) => Object.assign(new Option(o.label, o.value), { title: o.title })))
-    select.value = savedProfile(saved.profile, options)
-    const lines = ['読み込んだ m365.json:', ...(info.sources.length ? info.sources.map((s) => `- ${s}`) : ['- (見つかりません)'])]
+    modes = modeOptions(info)
+    mode = savedProfile(saved.profile, modes)
+    renderModes()
+    const lines = ['読み込んだ m365.json:', ...(info.sources.length ? info.sources.map((s) => `- ${s}`) : ['- (見つかりません。組み込みのモードだけを使います)'])]
     if (info.problems.length) lines.push('', '読み込めなかったもの(直すまで、指示を付けない送信だけができます):', ...info.problems.map((p) => `- ${p}`))
     $('profile-info').textContent = lines.join('\n')
     $('profile-info').hidden = false
     if (info.problems.length) showFormError(`m365.json に問題があります。右上の「⋯」の「診断」を見てください。`)
   } catch (error) {
-    select.replaceChildren(new Option('既定', DEFAULT_PROFILE))
+    modes = []
+    renderModes()
     showFormError(error.message)
   }
+  refreshAttach()
+}
+
+// ------------------------------------------------------------------- what goes with a question
+
+let attachTimer = 0
+let attachSeq = 0
+
+/** Ask the extension what would go with the question now, shortly after the last change. */
+function refreshAttach() {
+  clearTimeout(attachTimer)
+  attachTimer = setTimeout(async () => {
+    const seq = ++attachSeq
+    try {
+      const info = await api('attachments', request())
+      if (seq === attachSeq) renderAttach(info)
+    } catch {}
+  }, 250)
+}
+
+function renderAttach(info) {
+  const lines = attachLines(info)
+  $('attach-info').replaceChildren(
+    ...lines.map((line) => {
+      const item = el('li', line.warn ? 'warn' : '')
+      if (!line.on) item.classList.add('off')
+      const text = el('span', '', line.text)
+      if (line.title) item.title = line.title
+      item.append(text)
+      if (line.on !== null) {
+        const name = line.id === 'history' ? '会話' : '変更'
+        const button = el('button', '', line.on ? '外す' : '添える')
+        button.type = 'button'
+        button.setAttribute('aria-label', line.on ? `${name}を外す` : `${name}を添える`)
+        button.addEventListener('click', () => toggleAttach(line.id, !line.on))
+        item.append(button)
+      }
+      return item
+    })
+  )
+  const size = info?.chars ? `${info.chars.toLocaleString('ja-JP')} 字` : ''
+  $('size').textContent = size
+  $('size').title = size ? '送る文面の長さ(会話と変更を含む)' : ''
+  if (info?.problem && !$('plain').checked) $('size').textContent = ''
+}
+
+function toggleAttach(id, on) {
+  if (id === 'history') $('context').value = on ? 'delta' : 'none'
+  else diffChoice = on
+  renderChips()
+  saveOptions()
+  refreshAttach()
+  $('question').focus()
 }
 
 // ------------------------------------------------------------------------------ the thread
@@ -205,7 +302,11 @@ function timeOf(at) {
 function entryTags(entry) {
   const tags = [timeOf(entry.at)]
   if (entry.plain) tags.push('指示なし')
-  else if (entry.profile) tags.push(`返答の指示 ${entry.profile}`)
+  else if (entry.profile) tags.push(`モード ${entry.profile}`)
+  const h = entry.attach?.history
+  if (h?.on && h.turns) tags.push(`会話 ${h.turns} 件`)
+  const d = entry.attach?.diff
+  if (d?.available && d.files) tags.push(`変更 ${d.files} ファイル${d.truncated ? '(切り詰め)' : ''}`)
   if (entry.files?.length) tags.push(`添付 ${entry.files.join('、')}`)
   if (entry.newChat) tags.push('新しいチャット')
   if (entry.noLog) tags.push('記録に残さない')
@@ -258,6 +359,8 @@ function renderEntry(entry) {
     if (line.textContent !== text) line.textContent = text
     line.hidden = !text
   }
+  // A mode's own question is known only once the question is under way.
+  setLine('.ask', entry.question)
   setLine('.meta', entryTags(entry))
   setLine('.did', [entry.savedTo ? `${entry.savedTo} に保存しました` : '', entry.handedOff ? 'GitHub Copilot に渡しました' : ''].filter(Boolean).join('・'))
 }
@@ -326,6 +429,8 @@ function update(entry, { follow = false } = {}) {
   // further up. (The status bar takes room from the thread as the stages go by.)
   const going = !FINISHED.has(entry.stage) || !known || !FINISHED.has(known.stage)
   const move = follow || (!stale && going && atEnd())
+  // A question that has just ended changed what the next one takes (only what is new since).
+  if (!stale && FINISHED.has(entry.stage) && (!known || !FINISHED.has(known.stage))) refreshAttach()
   if (!stale) {
     entries.set(entry.id, entry)
     $('empty').hidden = true
@@ -340,7 +445,8 @@ function update(entry, { follow = false } = {}) {
 async function send(event) {
   event?.preventDefault()
   showFormError('')
-  if (!$('question').value.trim()) return showFormError('質問を入力してください。')
+  const own = $('plain').checked ? '' : chosenMode()?.question
+  if (!$('question').value.trim() && !own) return showFormError('質問を入力してください。')
   addFile()
   $('send').disabled = true
   try {
@@ -583,12 +689,15 @@ $('file-input').addEventListener('keydown', (e) => {
 })
 $('file-add').addEventListener('click', addFile)
 $('attach').addEventListener('click', () => showAttach($('attach-row').hidden))
-for (const id of ['profile', 'plain', 'no-log', 'context', 'history-file']) {
+for (const id of ['plain', 'no-log', 'context', 'history-file']) {
   $(id).addEventListener('change', () => {
     applySettings()
+    showMode()
     saveOptions()
   })
 }
+// What goes with a question changes as GitHub Copilot works: look again when the page comes back.
+window.addEventListener('focus', refreshAttach)
 $('menu-button').addEventListener('click', () => showMenu($('menu').hidden))
 document.addEventListener('pointerdown', (e) => {
   if (!$('menu').contains(e.target) && !$('menu-button').contains(e.target)) showMenu(false)

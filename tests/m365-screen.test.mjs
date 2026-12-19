@@ -19,7 +19,7 @@ import { browserCommand, hideToken, joinWithCanvas, loadSdk } from '../shared/ex
 import { loadConfig, normalizeRequest } from '../shared/extensions/m365/lib/options.mjs'
 import { createScreen } from '../shared/extensions/m365/lib/screen.mjs'
 import { HEADERS, startServer } from '../shared/extensions/m365/lib/server.mjs'
-import { DEFAULT_PROFILE, profileOptions, restoreDraft, saveName, savedProfile, scrollTarget, settingChips, withPending } from '../shared/extensions/m365/ui/logic.js'
+import { DEFAULT_PROFILE, attachLines, modeOptions, questionHint, restoreDraft, saveName, savedProfile, scrollTarget, settingChips, withPending } from '../shared/extensions/m365/ui/logic.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const UI_DIR = join(here, '..', 'shared', 'extensions', 'm365', 'ui')
@@ -68,9 +68,12 @@ test('normalizeRequest keeps the known fields, with the types the engine expects
     newChat: false,
     context: 'delta',
     historyFile: false,
+    diff: undefined,
     noLog: true,
   })
   assert.equal(normalizeRequest({ profile: '' }).profile, '')
+  assert.equal(normalizeRequest({ diff: false }).diff, false)
+  assert.equal(normalizeRequest({ diff: 'yes' }).diff, undefined)
   assert.equal(normalizeRequest({ context: 'none' }).context, 'none')
   assert.equal(normalizeRequest().question, '')
 })
@@ -348,7 +351,7 @@ test('the screen streams entries, and hands a question from /m365 to the first p
     const ask = await http(`${url}api/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: 'q', plain: true }) })
     assert.equal(ask.status, 200)
     assert.equal(JSON.parse(ask.body).entry.question, 'q')
-    const empty = await http(`${url}api/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: '' }) })
+    const empty = await http(`${url}api/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: '', plain: true }) })
     assert.equal(empty.status, 400)
     assert.equal(JSON.parse(empty.body).error, '質問を入力してください。')
     // Only a refusal because of the question in progress is a conflict.
@@ -607,21 +610,61 @@ test('every setting that is not the default has a chip; the defaults have none',
   assert.deepEqual(settingChips(defaults), [])
   const ids = (changes) => settingChips({ ...defaults, ...changes }).map((c) => c.id)
   assert.deepEqual(ids({ newChat: true, plain: true, noLog: true, context: 'full', historyFile: true }), ['new-chat', 'plain', 'no-log', 'context', 'history-file'])
-  // No conversation, so no file of it.
-  assert.deepEqual(ids({ context: 'none', historyFile: true }), ['context'])
+  // No conversation, so no file of it. That no conversation goes is shown with what goes.
+  assert.deepEqual(ids({ context: 'none', historyFile: true }), [])
 })
 
-test('the default instructions are listed once', () => {
-  const profiles = [{ name: 'review', json: true }, { name: 'default', description: '説明' }]
-  const listed = profileOptions({ defaultProfile: 'default', profiles })
-  assert.deepEqual(listed.map((o) => [o.value, o.label]), [[DEFAULT_PROFILE, 'default(既定)'], ['review', 'review(JSON)'], ['', 'なし']])
-  assert.equal(listed[0].title, '説明')
+test('the modes are listed in their order, the default marked once, "none" last', () => {
+  const profiles = [{ name: 'レビュー', question: 'レビューして', diff: true }, { name: 'review', json: true }, { name: 'default', description: '説明' }]
+  const listed = modeOptions({ defaultProfile: 'default', profiles })
+  assert.deepEqual(
+    listed.map((o) => [o.value, o.label]),
+    [
+      ['レビュー', 'レビュー'],
+      ['review', 'review(JSON)'],
+      [DEFAULT_PROFILE, 'default'],
+      ['', '指示なし'],
+    ]
+  )
+  assert.equal(listed[2].title, '説明 (既定)')
+  assert.equal(listed[0].question, 'レビューして')
+  assert.equal(listed[0].diff, true)
   // Without a default, "none" is what the default means.
-  assert.deepEqual(profileOptions({ defaultProfile: '', profiles: [] }).map((o) => o.label), ['なし(既定)'])
-  assert.match(profileOptions({ defaultProfile: 'gone', profiles })[0].label, /gone.*見つかりません/)
+  assert.deepEqual(modeOptions({ defaultProfile: '', profiles: [] }).map((o) => [o.value, o.label]), [[DEFAULT_PROFILE, '指示なし']])
+  assert.match(modeOptions({ defaultProfile: 'gone', profiles })[0].label, /gone.*見つかりません/)
   assert.equal(savedProfile('review', listed), 'review')
   assert.equal(savedProfile('default', listed), DEFAULT_PROFILE)
   assert.equal(savedProfile(undefined, listed), DEFAULT_PROFILE)
+  // An empty box is fine in a mode with a question of its own, and the box says so.
+  assert.match(questionHint(listed[0]), /レビューして/)
+  assert.match(questionHint(listed[1]), /質問を入力/)
+})
+
+test('what goes with a question is shown with its size, and says when it was cut', () => {
+  const lines = attachLines({
+    history: { on: true, mode: 'full', turns: 12, omitted: 3, chars: 8400, summarized: true, asFile: false },
+    diff: { on: true, available: true, files: 2, chars: 20000, totalChars: 54321, truncated: true, omitted: 1, held: ['.env'] },
+  })
+  assert.deepEqual(
+    lines.map((l) => [l.id, l.on, l.warn]),
+    [
+      ['history', true, true],
+      ['diff', true, true],
+    ]
+  )
+  assert.match(lines[0].text, /会話 12 件・8,400 字・古い 3 件は省略・CLI の要約を含む/)
+  assert.match(lines[1].text, /変更 2 ファイル・20,000 字・切り詰め\(全体 54,321 字\)・1 ファイルは機密を含みうるため載せない/)
+  assert.match(lines[1].title, /M365_COPILOT_DIFF_MAX_CHARS/)
+  // Taken off: each can be put back.
+  const off = attachLines({ history: { on: false }, diff: { on: false } })
+  assert.deepEqual(off.map((l) => [l.text, l.on]), [
+    ['会話: 添えない', false],
+    ['変更: 添えない', false],
+  ])
+  // Nothing to show, and no repository.
+  assert.equal(attachLines({ history: { on: true, mode: 'delta', turns: 0, chars: 0 }, diff: { on: true, available: true, files: 0, omitted: 0, held: [] } })[1].text, '変更: 最後のコミットから変更なし')
+  assert.match(attachLines({ diff: { on: true, available: false, reason: 'git のリポジトリではありません' } })[0].text, /添えられません.*git/)
+  assert.deepEqual(attachLines(null), [])
 })
 
 test('a question put back never replaces what is being written, and its files come with it', async () => {
