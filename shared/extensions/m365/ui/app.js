@@ -1,7 +1,7 @@
 // The m365 screen. Requests go to the extension with fetch (POST api/<name>); the progress of
 // questions comes back as server-sent events (snapshot, entry, prefill). Every text from the
 // extension or Microsoft 365 Copilot is put in with textContent, never as HTML.
-import { DEFAULT_PROFILE, manualStarted, manualSteps, profileOptions, restoreDraft, saveName, savedProfile, scrollTarget, settingChips, sendLabel, withPending } from './logic.js'
+import { DEFAULT_PROFILE, profileOptions, restoreDraft, saveName, savedProfile, scrollTarget, settingChips, withPending } from './logic.js'
 
 const base = location.pathname.replace(/[^/]*$/, '')
 const $ = (id) => document.getElementById(id)
@@ -16,9 +16,6 @@ let listed = false
 let newChat = false
 let waitingSince = 0
 let lastPrefill = 0
-// How the copy of the question sent by hand went: { id, copied, opened, edge }; { pending: true }
-// while it is being copied.
-let handed = null
 
 async function api(name, body = {}) {
   const res = await fetch(`${base}api/${name}`, {
@@ -47,7 +44,6 @@ function saveOptions() {
     noLog: $('no-log').checked,
     context: $('context').value,
     historyFile: $('history-file').checked,
-    method: $('method').value,
   }
   try {
     localStorage.setItem(STORE, JSON.stringify(value))
@@ -63,7 +59,6 @@ function loadOptions(defaults) {
   $('no-log').checked = saved.noLog ?? defaults.noLog
   $('context').value = ['delta', 'full', 'none'].includes(saved.context) ? saved.context : 'delta'
   $('history-file').checked = saved.historyFile ?? defaults.historyFile
-  $('method').value = ['auto', 'manual'].includes(saved.method) ? saved.method : defaults.method
   return saved
 }
 
@@ -72,17 +67,6 @@ function applySettings() {
   const plain = $('plain').checked
   for (const id of ['profile', 'attach', 'file-input', 'file-add']) $(id).disabled = plain
   renderChips()
-  renderMethod()
-}
-
-/** The send button and the box say which way the next question goes. */
-function renderMethod() {
-  const manual = $('method').value === 'manual'
-  $('send').textContent = sendLabel({ method: $('method').value, newChat, started: manualStarted([...entries.values()]) })
-  $('question').placeholder = manual ? '質問を入力(Ctrl+Enter でコピー。@docs/a.md でも添付)…' : '質問を入力(Ctrl+Enter で送信。@docs/a.md でも添付)…'
-  $('method-note').textContent = manual
-    ? '送る文面をクリップボードに入れ、ブラウザーで M365 Copilot を開きます。貼り付け・送信・返答のコピーはご自身で行います。アプリは操作しません。'
-    : 'M365 Copilot のデスクトップアプリに入力して送り、返答を読み取ります。キーボードとマウスの操作が止まってから、アプリを前面に出します。'
 }
 
 function settings() {
@@ -92,7 +76,6 @@ function settings() {
     noLog: $('no-log').checked,
     context: $('context').value,
     historyFile: $('history-file').checked,
-    method: $('method').value,
   }
 }
 
@@ -126,7 +109,6 @@ function setNewChat(on) {
   newChat = on
   $('new-chat').setAttribute('aria-pressed', String(on))
   renderChips()
-  renderMethod()
 }
 
 // ------------------------------------------------------------------------------- files
@@ -222,7 +204,6 @@ function timeOf(at) {
 
 function entryTags(entry) {
   const tags = [timeOf(entry.at)]
-  if (entry.method === 'manual') tags.push('手で送る')
   if (entry.plain) tags.push('指示なし')
   else if (entry.profile) tags.push(`返答の指示 ${entry.profile}`)
   if (entry.files?.length) tags.push(`添付 ${entry.files.join('、')}`)
@@ -319,9 +300,8 @@ function renderStatus() {
   const entry = active()
   const box = $('status')
   $('send').disabled = Boolean(entry)
-  renderManual(entry?.stage === 'manual' ? entry : null)
-  box.hidden = !entry || entry.stage === 'manual'
-  if (!entry || entry.stage === 'manual') {
+  box.hidden = !entry
+  if (!entry) {
     waitingSince = 0
     return
   }
@@ -352,32 +332,25 @@ function update(entry, { follow = false } = {}) {
     renderEntry(entry)
   }
   renderStatus()
-  renderMethod()
   if (move) scrollToNewest()
 }
 
 // --------------------------------------------------------------------------------- actions
-
-/** The question box is done with: it went, or waits for its reply in the manual box. */
-function clearComposer() {
-  $('question').value = ''
-  files = []
-  setNewChat(false)
-  showNotice('')
-  $('preview').hidden = true
-  showAttach(false)
-}
 
 async function send(event) {
   event?.preventDefault()
   showFormError('')
   if (!$('question').value.trim()) return showFormError('質問を入力してください。')
   addFile()
-  if ($('method').value === 'manual') return sendByHand()
   $('send').disabled = true
   try {
     const { entry } = await api('ask', request())
-    clearComposer()
+    $('question').value = ''
+    files = []
+    setNewChat(false)
+    showNotice('')
+    $('preview').hidden = true
+    showAttach(false)
     $('question').focus()
     update(entry, { follow: true })
   } catch (error) {
@@ -385,155 +358,6 @@ async function send(event) {
   } finally {
     renderStatus()
   }
-}
-
-// -------------------------------------------------------------------------- sending by hand
-
-/**
- * Put `text` (a string, or a promise of one) on the clipboard. The write is started at once, in
- * the click that asked for it, so that the browser still counts it as the user's doing while the
- * text is being prepared.
- */
-async function copyText(text) {
-  try {
-    if (typeof ClipboardItem === 'function' && navigator.clipboard?.write) {
-      const blob = Promise.resolve(text).then((t) => new Blob([t], { type: 'text/plain' }))
-      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
-      return true
-    }
-    await navigator.clipboard.writeText(await text)
-    return true
-  } catch {
-    return false
-  }
-}
-
-async function sendByHand() {
-  $('send').disabled = true
-  handed = { pending: true }
-  const asked = api('copy', request())
-  const copied = copyText(asked.then((r) => r.prompt))
-  let entry
-  try {
-    ;({ entry } = await asked)
-  } catch (error) {
-    handed = null
-    showFormError(error.message)
-    renderStatus()
-    return
-  }
-  handed = { id: entry.id, copied: await copied, opened: false, edge: false }
-  clearComposer()
-  update(entry, { follow: true })
-  // A new chat opens in the browser once the text is on the clipboard: with the browser in
-  // front, the text could no longer be copied from here.
-  if (handed.copied && entry.newChat) await openM365()
-  else renderStatus()
-  $(handed.copied ? 'paste-text' : 'manual-prompt').focus()
-}
-
-async function openM365() {
-  manualMessage('')
-  try {
-    const { opened, edge } = await api('open')
-    if (handed && !handed.pending) Object.assign(handed, { opened, edge })
-    if (!opened) manualMessage('ブラウザーを開けませんでした。ブラウザーで https://m365.cloud.microsoft/chat を開いてください。')
-  } catch (error) {
-    manualMessage(error.message)
-  }
-  renderStatus()
-}
-
-function manualMessage(message) {
-  panelMessage('manual-message', message)
-}
-
-/** The box for the question sent by hand that waits for its reply; hidden when there is none. */
-function renderManual(entry) {
-  const box = $('manual-box')
-  if (!entry) {
-    if (!box.hidden) {
-      box.hidden = true
-      $('paste-text').value = ''
-      manualMessage('')
-    }
-    return
-  }
-  // Opened again after a reload, the page does not know how the copy went (`copied` unknown):
-  // it says nothing about it, and "copy again" is there.
-  const mine = handed?.pending ? null : handed?.id === entry.id ? handed : { id: entry.id, copied: undefined, opened: false, edge: false }
-  box.hidden = false
-  box.dataset.entry = String(entry.id)
-  $('manual-of').textContent = `「${entry.question.split('\n')[0].slice(0, 60)}」の返答を待っています(${entry.newChat ? '新しいチャット' : '同じチャットの続き'})`
-  const steps = manualSteps({ newChat: entry.newChat, opened: Boolean(mine?.opened), attachByHand: entry.attachByHand })
-  $('manual-copied').textContent = !mine?.copied ? '' : mine.opened ? `文面をコピーし、${mine.edge ? 'Edge' : '既定のブラウザー'}で開きました` : '文面をコピーしました'
-  const list = $('manual-steps')
-  if (list.dataset.for !== JSON.stringify(steps)) {
-    list.dataset.for = JSON.stringify(steps)
-    list.replaceChildren(...steps.map((s) => el('li', '', s)))
-  }
-  const file = entry.attachByHand?.[0] ?? ''
-  $('manual-files').hidden = !file
-  if ($('manual-file').textContent !== file) {
-    $('manual-file').textContent = file
-    $('manual-file-copy').textContent = 'パスをコピー'
-  }
-  $('manual-fallback').hidden = mine?.copied !== false
-  if (mine?.copied === false && $('manual-prompt').value !== entry.prompt) $('manual-prompt').value = entry.prompt
-}
-
-/** The entry the manual box is about: the one it shows, so that a reply never goes to another. */
-const manualEntry = () => entries.get(Number($('manual-box').dataset.entry))
-
-async function pasteReply(event) {
-  event.preventDefault()
-  manualMessage('')
-  const entry = manualEntry()
-  if (!entry) return
-  let text = $('paste-text').value
-  if (!text.trim()) {
-    try {
-      text = await navigator.clipboard.readText()
-    } catch {
-      manualMessage('クリップボードを読めませんでした。返答を上の欄に Ctrl+V で貼ってから、もう一度押してください。')
-      $('paste-text').focus()
-      return
-    }
-  }
-  $('paste-go').disabled = true
-  try {
-    const done = await api('paste', { id: entry.id, text })
-    handed = null
-    update(done, { follow: true })
-    $('question').focus()
-  } catch (error) {
-    manualMessage(error.message)
-  } finally {
-    $('paste-go').disabled = false
-  }
-}
-
-async function withdraw() {
-  const entry = manualEntry()
-  if (!entry) return
-  try {
-    const done = await api('withdraw', { id: entry.id })
-    handed = null
-    update(done)
-    $('question').focus()
-  } catch (error) {
-    manualMessage(error.message)
-  }
-}
-
-async function recopy(button) {
-  const entry = manualEntry()
-  if (!entry) return
-  const ok = await copyText(entry.prompt)
-  handed = { ...(handed?.id === entry.id ? handed : { id: entry.id, opened: false, edge: false }), copied: ok }
-  renderStatus()
-  if (!ok) $('manual-prompt').focus()
-  else button.focus()
 }
 
 function showMenu(open) {
@@ -725,7 +549,6 @@ function connect() {
     }
     $('empty').hidden = entries.size > 0
     renderStatus()
-    renderMethod()
     if (follow) scrollToNewest()
     applyPrefill(s.prefill)
     if (!connect.started) {
@@ -760,7 +583,7 @@ $('file-input').addEventListener('keydown', (e) => {
 })
 $('file-add').addEventListener('click', addFile)
 $('attach').addEventListener('click', () => showAttach($('attach-row').hidden))
-for (const id of ['profile', 'plain', 'no-log', 'context', 'history-file', 'method']) {
+for (const id of ['profile', 'plain', 'no-log', 'context', 'history-file']) {
   $(id).addEventListener('change', () => {
     applySettings()
     saveOptions()
@@ -783,14 +606,6 @@ document.addEventListener('keydown', (e) => {
 $('now').addEventListener('click', () => api('now').catch((error) => showFormError(error.message)))
 $('cancel').addEventListener('click', () => api('cancel').catch((error) => showFormError(error.message)))
 $('inspect').addEventListener('click', inspect)
-$('manual-form').addEventListener('submit', pasteReply)
-$('manual-withdraw').addEventListener('click', withdraw)
-$('manual-recopy').addEventListener('click', (e) => recopy(e.currentTarget))
-$('manual-open').addEventListener('click', openM365)
-$('manual-file-copy').addEventListener('click', async (e) => {
-  const button = e.currentTarget
-  button.textContent = (await copyText($('manual-file').textContent)) ? 'コピーしました' : 'コピーできません'
-})
 setInterval(() => waitingSince && renderStatus(), 1000)
 
 connect()

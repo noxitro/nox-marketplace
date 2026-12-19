@@ -254,17 +254,3 @@ select:disabled, input:disabled { opacity: 0.55; }
 
 .diagnostics summary { cursor: pointer; color: var(--muted); }
 .diagnostics p { color: var(--muted); margin: 4px 0; }
-
-.menu-note { margin: 0; color: var(--muted); font-size: 12px; }
-#manual-box { max-height: 70vh; flex-shrink: 0; margin-bottom: 0; border-color: var(--accent); }
-.steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 2px; }
-.hand-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.hand-files code {
-  flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px;
-}
-.actions.wrap { flex-wrap: wrap; }
-/* On a narrow screen the send button takes a line of its own rather than squeeze the choice. */
-.composer .actions { flex-wrap: wrap; }
-.instructions select { min-width: 8em; }
-#send { margin-left: auto; }

@@ -18,14 +18,6 @@
     <button type="button" id="menu-button" aria-expanded="false" aria-controls="menu" aria-label="設定とその他" title="設定とその他"><span aria-hidden="true">⋯</span></button>
     <section id="menu" class="menu" hidden aria-label="設定とその他">
       <h2>送り方</h2>
-      <label class="field inline">
-        <span>M365 Copilot へ</span>
-        <select id="method" name="method">
-          <option value="auto">自動で送る(デスクトップアプリを操作)</option>
-          <option value="manual">手で送る(コピーしてブラウザーに貼る)</option>
-        </select>
-      </label>
-      <p id="method-note" class="menu-note"></p>
       <label class="check"><input type="checkbox" id="plain" name="plain"> 指示を付けない(返答の指示と添付を使わず、質問と会話の要約だけを送る)</label>
       <label class="check"><input type="checkbox" id="no-log" name="no-log"> 記録に残さない(質問と返答をセッションの記録に書かず、この画面にだけ出す)</label>
       <label class="check"><input type="checkbox" id="history-file" name="history-file"> 会話をファイル(chat-history.md)にして添付する</label>
@@ -50,7 +42,7 @@
   </header>
 
   <main id="thread" class="thread" aria-live="polite" aria-label="このセッションのやり取り">
-    <p id="empty" class="empty">質問を下の欄に入れて送ると、ここに返答が出ます。会話の要約を添えて、Microsoft 365 Copilot に送ります。</p>
+    <p id="empty" class="empty">質問を下の欄に入れて送ると、ここに返答が出ます。会話の要約を添えて、Microsoft 365 Copilot のデスクトップアプリに送ります。</p>
   </main>
 
   <section id="status" class="status" hidden aria-label="進み具合">
@@ -62,37 +54,6 @@
       <button type="button" id="now" hidden>すぐ送る</button>
       <button type="button" id="cancel" hidden>取り消す</button>
     </span>
-  </section>
-
-  <section id="manual-box" class="preview manual" hidden aria-labelledby="manual-title">
-    <form id="manual-form" class="panel-form" autocomplete="off">
-      <div class="preview-head">
-        <h2 id="manual-title">手で送る</h2>
-        <span id="manual-copied" class="meta" role="status"></span>
-      </div>
-      <p id="manual-of" class="panel-of"></p>
-      <ol id="manual-steps" class="steps"></ol>
-      <div id="manual-files" class="hand-files" hidden>
-        <span class="meta">手で添付するファイル</span>
-        <code id="manual-file" translate="no"></code>
-        <button type="button" id="manual-file-copy">パスをコピー</button>
-      </div>
-      <div id="manual-fallback" hidden>
-        <p class="form-error">クリップボードにコピーできませんでした。下の文面を選んで Ctrl+C でコピーしてください。</p>
-        <label for="manual-prompt" class="visually-hidden">送る文面</label>
-        <textarea id="manual-prompt" rows="4" readonly></textarea>
-      </div>
-      <label class="field" for="paste-text">返答(空のまま「返答を貼る」を押すと、クリップボードから読みます)</label>
-      <textarea id="paste-text" name="reply" rows="2" placeholder="ここに Ctrl+V で貼ることもできます…"></textarea>
-      <div class="actions wrap">
-        <button type="button" id="manual-withdraw">取り消す</button>
-        <button type="button" id="manual-recopy">文面をもう一度コピー</button>
-        <button type="button" id="manual-open">M365 を開く</button>
-        <span class="spacer"></span>
-        <button type="submit" id="paste-go" class="primary">返答を貼る</button>
-      </div>
-      <p id="manual-message" class="form-error" role="alert" hidden></p>
-    </form>
   </section>
 
   <section id="preview" class="preview" hidden aria-labelledby="preview-title">

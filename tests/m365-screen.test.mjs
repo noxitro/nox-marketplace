@@ -12,14 +12,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { listTextFiles } from '../shared/extensions/m365/lib/attachments.mjs'
 import { CANVAS_ID, createOpenCommand } from '../shared/extensions/m365/lib/command.mjs'
 import { runProcess } from '../shared/extensions/m365/lib/driver.mjs'
-import { Stop, createEngine, isPrompt } from '../shared/extensions/m365/lib/engine.mjs'
+import { Stop, createEngine } from '../shared/extensions/m365/lib/engine.mjs'
 import { DEFAULT_INSTRUCTION, composeHandoff, fileContent, parseHandoff } from '../shared/extensions/m365/lib/handoff.mjs'
 import { REPLY_PREFIX, extractTurns } from '../shared/extensions/m365/lib/history.mjs'
-import { M365_URL, browserCommand, hideToken, joinWithCanvas, loadSdk, m365Command } from '../shared/extensions/m365/lib/host.mjs'
+import { browserCommand, hideToken, joinWithCanvas, loadSdk } from '../shared/extensions/m365/lib/host.mjs'
 import { loadConfig, normalizeRequest } from '../shared/extensions/m365/lib/options.mjs'
 import { createScreen } from '../shared/extensions/m365/lib/screen.mjs'
 import { HEADERS, startServer } from '../shared/extensions/m365/lib/server.mjs'
-import { DEFAULT_PROFILE, manualStarted, manualSteps, profileOptions, restoreDraft, saveName, savedProfile, scrollTarget, sendLabel, settingChips, withPending } from '../shared/extensions/m365/ui/logic.js'
+import { DEFAULT_PROFILE, profileOptions, restoreDraft, saveName, savedProfile, scrollTarget, settingChips, withPending } from '../shared/extensions/m365/ui/logic.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const UI_DIR = join(here, '..', 'shared', 'extensions', 'm365', 'ui')
@@ -69,10 +69,7 @@ test('normalizeRequest keeps the known fields, with the types the engine expects
     context: 'delta',
     historyFile: false,
     noLog: true,
-    method: 'auto',
   })
-  assert.equal(normalizeRequest({ method: 'manual' }).method, 'manual')
-  assert.equal(normalizeRequest({ method: 'other' }).method, 'auto')
   assert.equal(normalizeRequest({ profile: '' }).profile, '')
   assert.equal(normalizeRequest({ context: 'none' }).context, 'none')
   assert.equal(normalizeRequest().question, '')
@@ -661,162 +658,4 @@ test('the suggested file name comes from the day and the question, and can be sa
   } finally {
     rmSync(base, { recursive: true, force: true })
   }
-})
-
-// ----------------------------------------------------------------------- sending by hand
-
-/** A driver that fails the test if anything calls it. */
-const untouchable = async (request) => {
-  throw new Error(`the driver was called: ${request.action}`)
-}
-
-/** A timeline with one exchange of the user and the assistant per pair of strings. */
-function timeline(...pairs) {
-  const events = [{ type: 'session.start', data: { context: { cwd: '/nowhere' } } }]
-  pairs.forEach(([user, assistant], i) => {
-    events.push({ id: `u${i}`, type: 'user.message', data: { content: user } })
-    events.push({ id: `a${i}`, type: 'assistant.message', data: { content: assistant } })
-  })
-  return events
-}
-
-test('a question sent by hand never calls the driver, and waits until its reply is pasted', async () => {
-  const events = timeline(['設計を相談したい', '了解しました'])
-  const { engine, logs } = engineFor(untouchable, { events })
-  const { entry, prompt } = await engine.copy({ question: '弱いところは?', plain: true })
-  assert.equal(entry.stage, 'manual')
-  assert.equal(entry.method, 'manual')
-  assert.equal(entry.newChat, true)
-  assert.equal(entry.prompt, prompt)
-  assert.ok(prompt.includes('弱いところは?') && prompt.includes('設計を相談したい'), prompt)
-  assert.equal(engine.busy(), true)
-  assert.deepEqual(logs, [], 'nothing is recorded before the reply is back')
-  // One question at a time, by either method.
-  assert.throws(() => engine.ask({ question: '別の質問' }), (e) => e instanceof Stop && e.message.includes('貼'))
-  await assert.rejects(engine.copy({ question: '別の質問' }), (e) => e instanceof Stop && e.message.includes('貼'))
-
-  await assert.rejects(engine.paste({ id: entry.id, text: '  ' }), (e) => e.message.includes('空'))
-  await assert.rejects(engine.paste({ id: entry.id + 1, text: 'こたえ' }), (e) => e.message.includes('見つかりません'))
-  const done = await engine.paste({ id: entry.id, text: '  こたえです  ' })
-  assert.equal(done.stage, 'done')
-  assert.equal(done.reply, 'こたえです')
-  assert.equal(done.prompt, '', 'the prompt is not kept once the reply is back')
-  assert.equal(engine.busy(), false)
-  assert.deepEqual(logs.map((l) => l.message), ['**/m365-raw** 弱いところは?', `${REPLY_PREFIX}\n\nこたえです`])
-})
-
-test('the prompt pasted back by mistake is refused; a reply that quotes the question is not', async () => {
-  const { engine } = engineFor(untouchable, { events: timeline(['長めの相談をしています。'.repeat(10), 'はい']) })
-  const { entry, prompt } = await engine.copy({ question: 'どう思う?', plain: true })
-  await assert.rejects(engine.paste({ id: entry.id, text: prompt.replace(/\n/g, '\r\n') }), (e) => e.message.includes('送る文面'))
-  assert.equal(isPrompt('「どう思う?」について: よいと思います', prompt), false)
-  assert.equal(isPrompt('q', 'q'), true)
-  assert.equal((await engine.paste({ id: entry.id, text: 'よいと思います' })).stage, 'done')
-})
-
-test('a question sent by hand can be called off; nothing is recorded and the next one can go', async () => {
-  const { engine, logs } = engineFor(untouchable)
-  const { entry } = await engine.copy({ question: 'やめる', plain: true })
-  const off = await engine.withdraw({ id: entry.id })
-  assert.equal(off.stage, 'cancelled')
-  assert.ok(off.error.includes('取り消しました'))
-  assert.deepEqual(logs, [])
-  await assert.rejects(engine.paste({ id: entry.id, text: 'こたえ' }), Stop)
-  assert.equal((await engine.copy({ question: '次', plain: true })).entry.stage, 'manual')
-})
-
-test('each method has its own chat: switching never leaves part of the conversation out', async () => {
-  const events = timeline(['最初の相談', '最初の答え'])
-  const w = simpleWindow()
-  const { engine } = engineFor(w.call, { events })
-
-  // By hand: a new chat with everything, then only what is new.
-  const first = await engine.copy({ question: '一つ目', plain: true })
-  assert.ok(first.prompt.includes('最初の相談'))
-  await engine.paste({ id: first.entry.id, text: '答え1' })
-  events.push({ id: 'u9', type: 'user.message', data: { content: '次の相談' } })
-  const second = await engine.copy({ question: '二つ目', plain: true })
-  assert.equal(second.entry.newChat, false)
-  assert.ok(second.prompt.includes('次の相談') && !second.prompt.includes('最初の相談'), second.prompt)
-  await engine.paste({ id: second.entry.id, text: '答え2' })
-
-  // The app's chat has seen none of it: its first question gets the whole conversation.
-  const auto = await engine.ask({ question: '三つ目', plain: true }).done
-  assert.equal(auto.stage, 'done', auto.error)
-  assert.equal(auto.newChat, true)
-  const sent = w.requests.find((r) => r.action === 'send').prompt
-  assert.ok(sent.includes('最初の相談') && sent.includes('次の相談'), sent)
-
-  // Back by hand: the browser's chat goes on from where it was.
-  events.push({ id: 'u10', type: 'user.message', data: { content: 'さらに次' } })
-  const fourth = await engine.copy({ question: '四つ目', plain: true })
-  assert.equal(fourth.entry.newChat, false)
-  assert.ok(fourth.prompt.includes('さらに次') && !fourth.prompt.includes('最初の相談'), fourth.prompt)
-  // The preview asks for the chat of the method chosen.
-  await engine.withdraw({ id: fourth.entry.id })
-  assert.ok((await engine.preview({ question: 'p', plain: true, method: 'manual' })).head.includes('いまのチャット'))
-  assert.ok((await engine.preview({ question: 'p', plain: true, method: 'auto' })).head.includes('いまのチャット'))
-  assert.ok((await engine.preview({ question: 'p', plain: true, method: 'manual', newChat: true })).head.includes('新しいチャット'))
-})
-
-test('the conversation as a file is left where the user can attach it, until the reply is back', async () => {
-  const { engine } = engineFor(untouchable, { events: timeline(['相談', '答え']) })
-  const { entry, prompt } = await engine.copy({ question: 'q', plain: true, historyFile: true })
-  assert.equal(entry.attachByHand.length, 1)
-  const file = entry.attachByHand[0]
-  assert.ok(file.endsWith('chat-history.md'))
-  assert.ok(readFileSync(file, 'utf8').includes('相談'))
-  assert.ok(prompt.includes('chat-history.md'), prompt)
-  const done = await engine.paste({ id: entry.id, text: 'こたえ' })
-  assert.deepEqual(done.attachByHand, [])
-  assert.throws(() => readFileSync(file), /ENOENT/)
-})
-
-test('Microsoft 365 Copilot opens in Edge where there is one, else in the default browser, always the same page', () => {
-  assert.equal(M365_URL, 'https://m365.cloud.microsoft/chat')
-  const env = { ProgramFiles: 'C:\\PF', 'ProgramFiles(x86)': 'C:\\PF86', LOCALAPPDATA: 'C:\\L', SystemRoot: 'C:\\Windows' }
-  const edge = m365Command('win32', env, (p) => p === join('C:\\PF', 'Microsoft', 'Edge', 'Application', 'msedge.exe'))
-  assert.deepEqual(edge, { cmd: join('C:\\PF', 'Microsoft', 'Edge', 'Application', 'msedge.exe'), args: [M365_URL], edge: true })
-  const none = m365Command('win32', env, () => false)
-  assert.equal(none.edge, false)
-  assert.deepEqual(none.args, ['url.dll,FileProtocolHandler', M365_URL])
-  assert.deepEqual(m365Command('darwin', {}, () => true).args, ['-a', 'Microsoft Edge', M365_URL])
-  assert.deepEqual(m365Command('linux', {}, () => true), { cmd: 'xdg-open', args: [M365_URL], edge: false })
-})
-
-test('the page copies, pastes, calls off and opens Microsoft 365 Copilot through its server', async () => {
-  let opened = 0
-  const { engine } = engineFor(untouchable)
-  const screen = createScreen({ engine, config: loadConfig({ M365_COPILOT_METHOD: 'manual' }), uiDir: UI_DIR, openM365: async () => (opened++, { opened: true, edge: true }) })
-  try {
-    const { url } = await screen.ensureServer()
-    const post = (name, body) => http(`${url}api/${name}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-    const [first] = await readEvents(`${url}events`, 1)
-    assert.equal(first.data.defaults.method, 'manual')
-    const copied = JSON.parse((await post('copy', { question: 'q', plain: true })).body)
-    assert.equal(copied.entry.stage, 'manual')
-    assert.equal(typeof copied.prompt, 'string')
-    // Whatever the page sends, only the one page opens.
-    assert.deepEqual(JSON.parse((await post('open', { url: 'https://example.com/' })).body), { opened: true, edge: true })
-    assert.equal(opened, 1)
-    assert.equal((await post('ask', { question: 'q2' })).status, 409)
-    const pasted = await post('paste', { id: copied.entry.id, text: 'こたえ' })
-    assert.equal(JSON.parse(pasted.body).reply, 'こたえ')
-    const again = JSON.parse((await post('copy', { question: 'q3', plain: true })).body)
-    assert.equal(JSON.parse((await post('withdraw', { id: again.entry.id })).body).stage, 'cancelled')
-  } finally {
-    screen.close()
-  }
-})
-
-test('the send button says how the next question goes', () => {
-  assert.equal(sendLabel({ method: 'auto', newChat: false, started: false }), '送信')
-  assert.equal(sendLabel({ method: 'manual', newChat: false, started: false }), 'コピーして M365 を開く')
-  assert.equal(sendLabel({ method: 'manual', newChat: false, started: true }), 'コピー(続きとして貼る)')
-  assert.equal(sendLabel({ method: 'manual', newChat: true, started: true }), 'コピーして M365 を開く')
-  assert.equal(manualStarted([{ method: 'manual', stage: 'cancelled' }, { method: 'auto', stage: 'done' }]), false)
-  assert.equal(manualStarted([{ method: 'manual', stage: 'done' }]), true)
-  const steps = manualSteps({ newChat: true, opened: true, attachByHand: ['C:\\t\\m365-manual-x\\chat-history.md'] })
-  assert.ok(steps.some((s) => s.includes('chat-history.md を添付')), steps.join('\n'))
-  assert.ok(manualSteps({ newChat: false, opened: false }).some((s) => s.includes('差分')))
 })

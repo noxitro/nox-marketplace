@@ -73,30 +73,3 @@ export function saveName({ question, at, reply }) {
   const slug = trim([...trim(words)].slice(0, 30).join('')) || '返答'
   return `${date}-${slug}.${/^```json\n[\s\S]*\n```$/.test(reply.trim()) ? 'json' : 'md'}`
 }
-
-/** Whether the chat in the browser has had a question sent by hand: the next one continues it. */
-export function manualStarted(entries) {
-  return entries.some((e) => e.method === 'manual' && e.stage === 'done')
-}
-
-/** What the send button says: the method, and for sending by hand, whether a new chat opens. */
-export function sendLabel({ method, newChat, started }) {
-  if (method !== 'manual') return '送信'
-  return newChat || !started ? 'コピーして M365 を開く' : 'コピー(続きとして貼る)'
-}
-
-/** What to do in Microsoft 365 Copilot with a question sent by hand, step by step. */
-export function manualSteps({ newChat, opened, attachByHand = [] }) {
-  const names = attachByHand.map((p) => p.split(/[\\/]/).pop())
-  const steps = [
-    newChat
-      ? opened
-        ? 'ブラウザーで開いた M365 Copilot の入力欄に貼り付けます(Ctrl+V)。'
-        : '「M365 を開く」で M365 Copilot を開き、入力欄に貼り付けます(Ctrl+V)。'
-      : 'M365 Copilot の、前に手で送ったチャットに貼り付けます(Ctrl+V)。前回からの差分だけを添えています。',
-  ]
-  if (names.length) steps.push(`${names.join('、')} を添付します(場所は下に出ています)。この画面からは添付しません。`)
-  steps.push('送って、返答が出たら返答をコピーします。')
-  steps.push('ここに戻って「返答を貼る」を押します。')
-  return steps
-}
