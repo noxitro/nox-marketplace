@@ -1003,8 +1003,8 @@ public static long IdleMilliseconds() {
                     Start-Sleep -Milliseconds 200
                 }
             }
-            # The prompt carries the conversation. Mark it so that clipboard history (Win+V),
-            # cloud sync and clipboard monitors leave it out.
+            # The prompt carries the conversation. Mark it so that clipboard history (Win+V)
+            # and cloud sync leave it out.
             $outgoing = New-Object System.Windows.Forms.DataObject
             $outgoing.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $prompt)
             $outgoing.SetData('ExcludeClipboardContentFromMonitorProcessing', (New-Object System.IO.MemoryStream(, [byte[]](0, 0, 0, 0))))
