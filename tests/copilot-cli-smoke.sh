@@ -2,7 +2,7 @@
 # Install this marketplace into a scratch Copilot CLI home and check, in the real interactive
 # CLI, that the m365 extension loads, that its commands answer, and that doing so used no
 # model at all (zero requests and zero AI credits in the CLI's own usage report). It also
-# installs independent-review and checks that /env lists its agent.
+# installs independent-review and checks that its agent starts.
 #
 #   tests/copilot-cli-smoke.sh            uses `copilot` from PATH
 #   COPILOT_BIN=/path/to/copilot tests/copilot-cli-smoke.sh
@@ -18,10 +18,12 @@ export COPILOT_HOME="$work/home"
 # The CLI must not find a credential: a signed-in run could hide a model call.
 unset GH_TOKEN GITHUB_TOKEN COPILOT_GITHUB_TOKEN
 sock="m365-smoke-$$"
+model= # the process standing in for the model, while it runs
 
 tm() { tmux -L "$sock" "$@"; }
 cleanup() {
   tm kill-server 2>/dev/null || true
+  [[ -z "$model" ]] || kill "$model" 2>/dev/null || true
   # The CLI can still be writing its logs; what is left there is no reason to fail.
   rm -rf "$work" || true
 }
@@ -105,14 +107,6 @@ curl -fsS "$url" | grep -qF '<textarea id="question"' || fail 'the screen page d
 curl -fsS -H 'Content-Type: application/json' -d '{"question":"smoke-test-question","plain":true}' "${url}api/preview" |
   grep -qF 'smoke-test-question' || fail 'the preview did not come back'
 
-echo "== /env lists the independent-reviewer agent"
-run '/env'
-end=$((SECONDS + 30))
-until screen | grep -qF 'independent-reviewer'; do
-  ((SECONDS < end)) || fail '/env does not list the independent-reviewer agent'
-  sleep 1
-done
-
 echo "== exit and read the usage report"
 run '/exit'
 end=$((SECONDS + 60))
@@ -126,5 +120,48 @@ node -e '
   console.log("usage:", JSON.stringify(used))
   if (Object.values(used).some((v) => v !== 0)) { console.error("FAIL: the commands used the model"); process.exit(1) }
 ' "$work/usage.json"
+
+echo "== the independent-reviewer agent starts"
+# /env lists custom agents only when signed in, so start the agent instead. Offline, with a
+# server of our own in place of the model: it answers "agent-loaded" only when the request
+# carries the text of the agent's definition.
+marker='あなたは独立レビューの担当です'
+grep -qF "$marker" "$repo/copilot-plugins/independent-review/agents/independent-reviewer.agent.md" ||
+  fail 'the agent definition no longer has the text this test looks for'
+node -e '
+  const [portFile, marker] = process.argv.slice(1)
+  const server = require("node:http").createServer((req, res) => {
+    let body = ""
+    req.setEncoding("utf8").on("data", (d) => (body += d)).on("end", () => {
+      let q = {}
+      try { q = JSON.parse(body) } catch {}
+      const content = JSON.stringify(q.messages ?? "").includes(marker) ? "agent-loaded" : "agent-missing"
+      const base = { id: "x", created: 1, model: "stub" }
+      const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+      if (!q.stream) {
+        res.writeHead(200, { "content-type": "application/json" })
+        const message = { role: "assistant", content }
+        return res.end(JSON.stringify({ ...base, object: "chat.completion", usage, choices: [{ index: 0, message, finish_reason: "stop" }] }))
+      }
+      const chunk = (delta, finish_reason, more) =>
+        "data: " + JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }], ...more }) + "\n\n"
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      res.end(chunk({ role: "assistant", content }, null) + chunk({}, "stop", { usage }) + "data: [DONE]\n\n")
+    })
+  })
+  server.listen(0, "127.0.0.1", () => require("node:fs").writeFileSync(portFile, String(server.address().port)))
+' "$work/port" "$marker" &
+model=$!
+end=$((SECONDS + 10))
+until [[ -s "$work/port" ]]; do
+  ((SECONDS < end)) || fail 'the stand-in for the model did not start'
+  sleep 0.2
+done
+answer=$(cd "$work/project" && COPILOT_OFFLINE=true COPILOT_MODEL=stub \
+  COPILOT_PROVIDER_BASE_URL="http://127.0.0.1:$(<"$work/port")/v1" \
+  timeout 60 "$copilot" --no-auto-update --agent independent-review:independent-reviewer --prompt hello 2>&1) || true
+kill "$model" 2>/dev/null || true
+model=
+grep -qF 'agent-loaded' <<<"$answer" || { echo "$answer"; fail 'the independent-reviewer agent did not start'; }
 
 echo "OK"
