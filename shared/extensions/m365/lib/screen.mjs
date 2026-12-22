@@ -33,8 +33,11 @@ export function createScreen({ engine, config, uiDir, startServer = defaultStart
       return { entry }
     }),
     preview: guard((body) => engine.preview(body)),
+    attachments: guard((body) => engine.attachments(body)),
     profiles: guard(() => engine.profiles()),
     files: guard(() => engine.files()),
+    save: guard((body) => engine.save(body)),
+    handoff: guard((body) => engine.handOff(body)),
     inspect: guard(() => engine.inspect()),
     now: guard(async () => ({ ok: await engine.sendNow() })),
     cancel: guard(async () => ({ ok: await engine.cancel() })),

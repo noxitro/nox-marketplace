@@ -89,13 +89,20 @@ public static long IdleMilliseconds() {
     $Scope = [System.Windows.Automation.TreeScope]
 
     function Get-TopWindows {
-        return $AE::RootElement.FindAll($Scope::Children, [System.Windows.Automation.Condition]::TrueCondition)
+        # The look fails as a whole when another window opens or closes at that moment.
+        for ($i = 0; ; $i++) {
+            try { return $AE::RootElement.FindAll($Scope::Children, [System.Windows.Automation.Condition]::TrueCondition) }
+            catch { if ($i -ge 4) { throw } }
+            Start-Sleep -Milliseconds 100
+        }
     }
 
     # Other windows ("GitHub Copilot", the terminal, browser tabs) also carry "Copilot" in
     # their titles, so the default pattern matches whole titles only. The optional process
-    # pattern tells apart windows whose titles are the same. Every match is returned: with
-    # more than one, nothing is sent, because the prompt must not go to a guess.
+    # pattern tells apart windows whose titles are the same. The screen of this extension can
+    # have such a title too (the Copilot CLI shows a canvas in a window of its own), and is
+    # never the target: see Test-HostWindow and Test-OwnScreen. Every other match is returned:
+    # with more than one, nothing is sent, because the prompt must not go to a guess.
     function Get-Candidates {
         $found = New-Object System.Collections.Generic.List[object]
         $wanted = Get-Pattern 'process'
@@ -104,12 +111,78 @@ public static long IdleMilliseconds() {
                 $name = $w.Current.Name
                 if (-not ($name -and ($name -match $patterns.window))) { continue }
                 $process = ''
-                try { $process = (Get-Process -Id $w.Current.ProcessId -ErrorAction Stop).ProcessName } catch { }
+                $path = ''
+                try {
+                    $owner = Get-Process -Id $w.Current.ProcessId -ErrorAction Stop
+                    $process = $owner.ProcessName
+                    $path = [string]$owner.Path
+                } catch { }
                 if ($wanted -and ($process -notmatch $wanted)) { continue }
+                if (Test-HostWindow $path) { continue }
                 $found.Add(@{ element = $w; label = "$name ($process)" })
             } catch { }
         }
-        return ,$found
+        # The tree of a web view can be empty at the first look. That matters only when there
+        # is a choice to make: give the pages a moment to show their addresses.
+        $until = (Get-Date).AddSeconds(3)
+        while ($true) {
+            $rest = New-Object System.Collections.Generic.List[object]
+            $unknown = $false
+            foreach ($c in $found) {
+                $urls = Get-PageUrls $c.element
+                if (Test-OwnScreen $urls) { continue }
+                if ($urls.Count -eq 0) { $unknown = $true }
+                $rest.Add($c)
+            }
+            if ($rest.Count -lt 2 -or -not $unknown -or (Get-Date) -ge $until) { return ,$rest }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+
+    # The programs this script runs under (the Copilot CLI or app, the terminal): a window of
+    # one of them is not Microsoft 365 Copilot. Told by the path of the program, so that it
+    # also holds for a minimised window, which shows no page, and for another running copy.
+    $script:hostPaths = $null
+    function Test-HostWindow([string]$path) {
+        if (-not $path) { return $false }
+        if ($null -eq $script:hostPaths) {
+            $script:hostPaths = @()
+            try {
+                $all = @{}
+                foreach ($p in (Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, ExecutablePath, CreationDate -ErrorAction Stop)) { $all[[int]$p.ProcessId] = $p }
+                $child = $all[[int]$PID]
+                for ($depth = 0; $child -and $depth -lt 32; $depth++) {
+                    $parent = $all[[int]$child.ParentProcessId]
+                    # A parent that started later only got the id of one that has ended.
+                    if (-not $parent -or $parent.CreationDate -gt $child.CreationDate) { break }
+                    if ($parent.ExecutablePath) { $script:hostPaths += [string]$parent.ExecutablePath }
+                    $child = $parent
+                }
+            } catch { }
+        }
+        return ($script:hostPaths -contains $path)
+    }
+
+    # The addresses of the pages a window shows.
+    function Get-PageUrls($window) {
+        $urls = New-Object System.Collections.Generic.List[string]
+        try {
+            foreach ($doc in (Find-ByType $window $CT::Document)) {
+                try {
+                    $vp = $null
+                    if ($doc.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $vp.Current.Value) { $urls.Add($vp.Current.Value) }
+                } catch { }
+            }
+        } catch { }
+        return ,$urls
+    }
+
+    # Whether one of them is the screen of this extension (lib/server.mjs), of any version and
+    # in any window: a canvas, or a browser window without tabs.
+    $OwnScreen = '^http://127\.0\.0\.1:\d+/m365/'
+    function Test-OwnScreen($urls) {
+        foreach ($url in $urls) { if ($url -match $OwnScreen) { return $true } }
+        return $false
     }
 
     function Find-ByType($root, $type) {
@@ -227,6 +300,86 @@ public static long IdleMilliseconds() {
             try { if ($el.Current.Name -and $el.Current.Name -ne $window.Current.Name) { return [string]$el.Current.Name } } catch { }
         }
         return ''
+    }
+
+    # The element around another one, or $null at the top.
+    function Get-Around($el) { return [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($el) }
+
+    # Whether this part of the window shows the chat: a message in it, or the message box. A
+    # page that only asks for a person has neither, whatever else of the app is around it.
+    function Test-ChatPage($root) {
+        if ((Get-Turns $root).Count -gt 0) { return $true }
+        $app = Get-Pattern 'app'
+        if ($app -and ((Find-ById $root $CT::Edit $app).Count -gt 0)) { return $true }
+        return [bool](Find-Input $root)
+    }
+
+    # What an element is whose name fits the block pattern:
+    #   content  part of the chat: the page itself (or a pane around it), named after the open
+    #            chat; a link, a button or a picture on that page (in a message, the list of
+    #            chats, an attached file); a task box in a message
+    #   check    a check that a person is there
+    #   gone     no longer in the window: the page was drawn again meanwhile
+    # An element belongs to the nearest page around it, so what is in the frame of a check
+    # stays a check inside a message too. `pages` remembers the pages looked at.
+    function Get-BlockKind($window, $el, $pages) {
+        $type = $el.Current.ControlType
+        $page = $null
+        $inMessage = $false
+        $reached = $false
+        $ids = @(@((Get-Pattern 'reply'), (Get-Pattern 'user')) | Where-Object { $_ })
+        $at = $el
+        for ($i = 0; $at -and ($i -lt 200); $i++) {
+            if ([System.Windows.Automation.Automation]::Compare($at, $window)) { $reached = $true; break }
+            if (-not $page) {
+                $id = [string]$at.Current.AutomationId
+                if ($id) { foreach ($wanted in $ids) { if ($id -match $wanted) { $inMessage = $true } } }
+                if ($at.Current.ControlType -eq $CT::Document) { $page = $at }
+            }
+            $at = Get-Around $at
+        }
+        if (-not $reached) { return 'gone' }
+        if ($type -eq $CT::Window) { return 'check' }
+        if ($type -eq $CT::CheckBox) { if ($inMessage) { return 'content' } else { return 'check' } }
+        if ($type -eq $CT::Pane) { $page = $el }
+        if (-not $page) { $page = $window }
+        $key = $page.GetRuntimeId() -join '.'
+        if (-not $pages.ContainsKey($key)) { $pages[$key] = Test-ChatPage $page }
+        if ($pages[$key]) { return 'content' }
+        return 'check'
+    }
+
+    # A check that a person is there (a "not a robot" box, a verification page). Looked for
+    # in the names of the elements such a check is made of, not in the chat, so that a
+    # question or reply about such checks does not count. Returns the name found, or ''.
+    # Nothing here answers the check: the send stops, and the person deals with it in the app.
+    function Find-Block($window) {
+        $pattern = Get-Pattern 'block'
+        if (-not $pattern) { return '' }
+        $conds = @()
+        foreach ($type in @($CT::CheckBox, $CT::Window, $CT::Document, $CT::Pane, $CT::Image, $CT::Hyperlink, $CT::Button)) {
+            $conds += New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $type)
+        }
+        # One walk of the tree for all of them: this runs on every look while a reply is awaited.
+        $any = New-Object System.Windows.Automation.OrCondition(, [System.Windows.Automation.Condition[]]$conds)
+        # A reply being written is drawn again all the time. What was gone before it could be
+        # placed is looked for again; if that goes on, it counts: stopping is the safe side.
+        $unplaced = ''
+        for ($look = 0; $look -lt 4; $look++) {
+            if ($look) { Start-Sleep -Milliseconds 150 }
+            $unplaced = ''
+            $pages = @{}
+            foreach ($el in $window.FindAll($Scope::Descendants, $any)) {
+                try { $name = [string]$el.Current.Name } catch { continue }
+                if (-not ($name -and ($name -match $pattern))) { continue }
+                $kind = 'gone'
+                try { $kind = Get-BlockKind $window $el $pages } catch { }
+                if ($kind -eq 'check') { return $name }
+                if ($kind -eq 'gone') { $unplaced = $name }
+            }
+            if (-not $unplaced) { return '' }
+        }
+        return $unplaced
     }
 
     # Whether the page has drawn anything a person could press or type into.
@@ -476,12 +629,13 @@ public static long IdleMilliseconds() {
 
     # Nothing is pressed or typed in a window that is not the Microsoft 365 Copilot page.
     function Assert-Page($window, $box) {
-        if (-not $box) {
-            # Name the dialog that hides the box: the user has to answer it, and changing a
-            # pattern would not help.
-            $dialog = Find-Dialog $window
-            if ($dialog) { Fail 'dialog_open' "A dialog is open in the Microsoft 365 Copilot window ($dialog). Answer it in the app, then try again. Nothing was sent." }
-        }
+        $block = Find-Block $window
+        if ($block) { Fail 'human_check' "The Microsoft 365 Copilot window asks to confirm that a person is there ($block). Nothing was sent." }
+        # Name the dialog: the user has to answer it, and changing a pattern would not help.
+        # Also with the message box in sight: what the dialog wants is not known, and keys
+        # sent now could answer it.
+        $dialog = Find-Dialog $window
+        if ($dialog) { Fail 'dialog_open' "A dialog is open in the Microsoft 365 Copilot window ($dialog). Answer it in the app, then try again. Nothing was sent." }
         if (-not (Test-AppSignature $window $box)) {
             Fail 'not_m365' "This window does not look like Microsoft 365 Copilot: nothing in it has an id matching $(Get-Pattern 'app'). Nothing was sent. Check the window with the UI check in the m365 screen; if it is the right one, set M365_COPILOT_APP_ID (off turns this check off)."
         }
@@ -738,13 +892,15 @@ public static long IdleMilliseconds() {
         $replyCount = 0
         $signature = $false
         $dialog = ''
+        $block = ''
         if ($window) {
             $title = $window.Current.Name
             $replyCount = (Find-Replies $window).Count
             $signature = Test-AppSignature $window (Find-Input $window)
             $dialog = Find-Dialog $window
+            $block = Find-Block $window
         }
-        Write-Result @{ ok = $true; window = $title; windows = @($titles); elements = @($elements); replies = $replyCount; candidates = @($labels); signature = $signature; dialog = $dialog }
+        Write-Result @{ ok = $true; window = $title; windows = @($titles); elements = @($elements); replies = $replyCount; candidates = @($labels); signature = $signature; dialog = $dialog; blocked = $block }
         exit 0
     }
 
@@ -785,7 +941,7 @@ public static long IdleMilliseconds() {
         # What the newest user message says: the caller checks it is the prompt just sent.
         $userText = ''
         if ($lastUser) { $userText = Get-ElementText $window $lastUser.element }
-        Write-Result @{ ok = $true; window = $window.Current.Name; text = (Get-WindowText $window); generating = [bool]$stop; replies = $replyIds.Count; replyIds = @($replyIds); replyId = $replyId; reply = $replyText; userIds = @($userIds); userText = $userText; replyAfterUser = $replyAfterUser; minimized = $false }
+        Write-Result @{ ok = $true; window = $window.Current.Name; blocked = (Find-Block $window); dialog = (Find-Dialog $window); text = (Get-WindowText $window); generating = [bool]$stop; replies = $replyIds.Count; replyIds = @($replyIds); replyId = $replyId; reply = $replyText; userIds = @($userIds); userText = $userText; replyAfterUser = $replyAfterUser; minimized = $false }
         exit 0
     }
 
@@ -910,8 +1066,8 @@ public static long IdleMilliseconds() {
                     Start-Sleep -Milliseconds 200
                 }
             }
-            # The prompt carries the conversation. Mark it so that clipboard history (Win+V),
-            # cloud sync and clipboard monitors leave it out.
+            # The prompt carries the conversation. Mark it so that clipboard history (Win+V)
+            # and cloud sync leave it out.
             $outgoing = New-Object System.Windows.Forms.DataObject
             $outgoing.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $prompt)
             $outgoing.SetData('ExcludeClipboardContentFromMonitorProcessing', (New-Object System.IO.MemoryStream(, [byte[]](0, 0, 0, 0))))

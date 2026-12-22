@@ -11,6 +11,7 @@
 //     wrote then, in place of the messages it replaced (which is what the CLI model sees too).
 
 import { describeTools } from './activity.mjs'
+import { parseHandoff } from './handoff.mjs'
 import { topMatches } from './relevance.mjs'
 
 /** Timeline prefixes this extension writes. They are how its own exchanges are found again. */
@@ -77,6 +78,11 @@ export function extractTurns(events) {
     if (event?.type === 'user.message' && typeof data.content === 'string') {
       role = 'user'
       text = data.content
+      // A reply handed over to GitHub Copilot is already here as a reply: do not repeat it.
+      const handed = parseHandoff(text)
+      if (handed && turns.some((t) => t.role === 'reply' && t.text.includes(handed.text))) {
+        text = `${handed.instruction}\n(M365 Copilot の返答を GitHub Copilot に渡した)`
+      }
     } else if (event?.type === 'assistant.message' && typeof data.content === 'string') {
       role = 'assistant'
       text = data.content

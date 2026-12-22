@@ -13,8 +13,11 @@ export const CONTEXT_MODES = ['delta', 'full', 'none']
  *   profile     profile name; undefined for the default profile, '' for none
  *   files       paths of text files to embed, relative to the session's working directory
  *   newChat     start a new chat in Microsoft 365 Copilot
- *   context     CONTEXT_MODES
+ *   context     CONTEXT_MODES; 'delta' leaves it to the profile, if that says something else
+ *   history     true: the conversation goes also where the profile leaves it out
  *   historyFile attach the conversation as a file instead of putting it in the prompt
+ *   diff        put the changes in the working folder (git diff) in the prompt; undefined
+ *               leaves it to the mode
  *   noLog       keep the question and the reply out of the session record
  */
 export function normalizeRequest(input = {}) {
@@ -26,7 +29,10 @@ export function normalizeRequest(input = {}) {
     files: Array.isArray(input.files) ? input.files.filter((f) => typeof f === 'string' && f.trim()).map((f) => f.trim()) : [],
     newChat: input.newChat === true,
     context: CONTEXT_MODES.includes(input.context) ? input.context : 'delta',
+    history: input.history === true,
     historyFile: input.historyFile === true,
+    // undefined: as the mode says
+    diff: typeof input.diff === 'boolean' ? input.diff : undefined,
     noLog: input.noLog === true,
   }
 }
@@ -70,11 +76,20 @@ export function loadConfig(env) {
       // can have a window with the same title.
       // `off` turns the check off (an empty value would fall back to the default).
       app: env.M365_COPILOT_APP_ID === 'off' ? '' : env.M365_COPILOT_APP_ID || '^m365-',
+      // Names of the parts of a check that a person is there (a "not a robot" box, a
+      // verification page). When one shows, nothing is sent and the wait for a reply ends:
+      // the person deals with it in the app. `off` turns the check off.
+      block:
+        env.M365_COPILOT_BLOCK === 'off'
+          ? ''
+          : env.M365_COPILOT_BLOCK || 'ロボットではありません|ロボットでないこと|人間であることを確認|[Nn]ot a robot|[Vv]erify (that )?you(\'re| are) (a )?human|CAPTCHA|hCaptcha|Turnstile',
       // The button that opens the model menu.
       modelButton: env.M365_COPILOT_MODEL_BUTTON || 'モデル ?セレクター|[Mm]odel ?(selector|picker)',
     },
     budget: positiveInt(env.M365_COPILOT_MAX_CHARS, 30000),
     fileBudget: positiveInt(env.M365_COPILOT_FILE_MAX_CHARS, 20000),
+    // How much of the changes in the working folder (git diff) goes in the prompt.
+    diffBudget: positiveInt(env.M365_COPILOT_DIFF_MAX_CHARS, 20000),
     // The conversation is attached as a file instead of being part of the prompt (--history-file),
     // which has room for far more than the message box takes.
     historyFile: env.M365_COPILOT_HISTORY_FILE === '1',

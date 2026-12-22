@@ -45,7 +45,7 @@ export async function joinWithCanvas(join, options, canvases) {
   }
 }
 
-/** Whether the screen can open in the host's canvas panel. */
+/** Whether the screen can open as a canvas of the host. */
 export const canOpenCanvas = (session, declared) =>
   Boolean(declared && session?.capabilities?.ui?.canvases === true && typeof session?.rpc?.canvas?.open === 'function')
 

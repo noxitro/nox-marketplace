@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
-const PROFILE_KEYS = new Set(['description', 'instructions', 'response', 'context', 'newChat'])
+const PROFILE_KEYS = new Set(['description', 'instructions', 'response', 'context', 'newChat', 'attach', 'question'])
 const CONTEXT_MODES = new Set(['delta', 'full', 'none'])
 
 /**
@@ -56,17 +56,32 @@ function checkProfile(name, p) {
     }
   }
   if (p.newChat !== undefined && typeof p.newChat !== 'boolean') problems.push(`${at}: newChat は true か false`)
+  if (p.attach !== undefined) {
+    const a = p.attach
+    if (typeof a !== 'object' || a === null || Array.isArray(a)) problems.push(`${at}: attach はオブジェクト`)
+    else {
+      for (const key of Object.keys(a)) if (key !== 'diff') problems.push(`${at}: attach の不明なキー ${key}`)
+      if (a.diff !== undefined && typeof a.diff !== 'boolean') problems.push(`${at}: attach.diff は true か false`)
+    }
+  }
+  if (p.question !== undefined && typeof p.question !== 'string') problems.push(`${at}: question は文字列`)
   return problems
 }
 
 /**
- * Read and merge every m365.json that exists. Returns { profiles, defaultProfile, sources,
- * problems }; a file with problems contributes nothing, so a typo never half-applies.
+ * Read and merge every m365.json that exists, over the `builtins`. Returns { profiles,
+ * origins, defaultProfile, sources, problems }; a file with problems contributes nothing, so a
+ * typo never half-applies. Without a default from a file, `builtinDefault` is the default.
  */
-export function loadProfiles(paths, read = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : null)) {
+export function loadProfiles(paths, read = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : null), { builtins = {}, builtinDefault } = {}) {
   // No prototype: a profile called "toString" or "__proto__" is just a name here.
   const profiles = Object.create(null)
   const origins = Object.create(null)
+  // The modes that come with the extension; a file's profile of the same name replaces one.
+  for (const [name, p] of Object.entries(builtins)) {
+    profiles[name] = p
+    origins[name] = { path: '', origin: 'builtin' }
+  }
   let defaultProfile
   const sources = []
   const problems = []
@@ -114,6 +129,7 @@ export function loadProfiles(paths, read = (p) => (existsSync(p) ? readFileSync(
     problems.push(`defaultProfile の ${defaultProfile} がどのファイルにもありません`)
     defaultProfile = undefined
   }
+  if (!defaultProfile && builtinDefault && Object.hasOwn(profiles, builtinDefault)) defaultProfile = builtinDefault
   return { profiles, origins, defaultProfile, sources, problems }
 }
 

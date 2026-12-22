@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -13,6 +13,7 @@ import { ASK_PREFIX, RAW_ASK_PREFIX, REPLY_PREFIX, buildContext, composePrompt, 
 import { loadConfig, normalizeRequest } from '../shared/extensions/m365/lib/options.mjs'
 import { configPaths, instructionBlock, loadProfiles, parseJsonReply } from '../shared/extensions/m365/lib/profiles.mjs'
 import { cleanReply, createStabilityTracker, extractReply, pickReply, showsPrompt } from '../shared/extensions/m365/lib/reply.mjs'
+import { createScreen } from '../shared/extensions/m365/lib/screen.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const user = (id, content) => ({ id, type: 'user.message', data: { content } })
@@ -873,10 +874,20 @@ test('a broken m365.json stops profile sends, and the screen lists the profiles'
   try {
     const list = await t.handlers.engine.profiles()
     assert.equal(list.defaultProfile, 'plain')
-    assert.deepEqual(list.profiles, [
-      { name: 'plain', description: '', json: false, newChat: false, project: true },
-      { name: 'review', description: 'レビュー', json: true, newChat: false, project: true },
+    const fromFile = list.profiles.filter((p) => !p.builtin)
+    assert.deepEqual(fromFile, [
+      { name: 'plain', description: '', json: false, newChat: false, project: true, builtin: false, diff: false, question: '' },
+      { name: 'review', description: 'レビュー', json: true, newChat: false, project: true, builtin: false, diff: false, question: '' },
     ])
+    // The modes that come with the extension are listed first; the file's default wins.
+    assert.deepEqual(
+      list.profiles.filter((p) => p.builtin).map((p) => [p.name, p.diff, Boolean(p.question)]),
+      [
+        ['レビュー', true, true],
+        ['質問', true, false],
+        ['要約', true, true],
+      ]
+    )
     assert.ok(list.sources.some((s) => s.endsWith('m365.json')) && list.problems.length === 0, JSON.stringify(list))
     await t.handlers.m365({ args: '--profile nope 質問' })
     assert.ok(t.logs.at(-1).level === 'error' && t.logs.at(-1).message.includes('nope'))
@@ -985,6 +996,132 @@ test('m365-uia.ps1 runs, and reports a missing window without sending anything',
 
   await assert.rejects(call(request('snapshot'), 120_000), { code: 'window_not_found' })
   await assert.rejects(call(request('send', { prompt: '送らない' }), 120_000), { code: 'window_not_found' })
+})
+
+test('the window of the program the extension runs in is never taken for Microsoft 365 Copilot', onWindows, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'm365-windows-'))
+  const title = `m365-test-${process.pid}`
+  const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const request = { action: 'inspect', patterns: { ...loadConfig({}).patterns, window: `^${title}$` }, prompt: '', wait: false }
+  writeFileSync(join(dir, 'request.json'), JSON.stringify(request))
+  // Two programs with a window of the same title; the host also runs the driver, as the
+  // Copilot CLI does with its canvas open.
+  writeFileSync(
+    join(dir, 'window.ps1'),
+    `param([string]$Title, [string]$Ready, [string]$Driver, [string]$Request, [string]$Out)
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form -Property @{ Text = $Title; ShowInTaskbar = $false; StartPosition = 'Manual'; Location = '-4000,-4000'; WindowState = 'Normal' }
+$form.Show()
+[System.IO.File]::WriteAllText($Ready, 'ready')
+$end = (Get-Date).AddSeconds(90)
+if ($Driver) {
+  $child = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', "\`"$Driver\`"", '-RequestFile', "\`"$Request\`"", '-OutFile', "\`"$Out\`""
+  while (-not $child.HasExited -and (Get-Date) -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
+} else {
+  while ((Get-Date) -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
+}
+`
+  )
+  const start = (name, extra = []) => {
+    const exe = join(dir, `${name}.exe`)
+    copyFileSync(powershell, exe)
+    return spawn(exe, ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(dir, 'window.ps1'), '-Title', title, '-Ready', join(dir, `${name}.ready`), ...extra], { stdio: 'ignore', windowsHide: true })
+  }
+  const ended = (child) => (child.exitCode !== null || child.signalCode !== null ? null : new Promise((done) => child.once('exit', done)))
+  const app = start('m365app')
+  let host
+  try {
+    for (let i = 0; i < 300 && !existsSync(join(dir, 'm365app.ready')); i++) await new Promise((r) => setTimeout(r, 100))
+    host = start('m365host', ['-Driver', UIA_SCRIPT, '-Request', join(dir, 'request.json'), '-Out', join(dir, 'out.json')])
+    await ended(host)
+    const result = JSON.parse(readFileSync(join(dir, 'out.json'), 'utf8').replace(/^\ufeff/, ''))
+    assert.equal(result.windows.filter((w) => w === title).length, 2, 'both windows were there')
+    assert.deepEqual(result.candidates, [`${title} (m365app)`])
+  } finally {
+    for (const child of [app, host]) {
+      child?.kill()
+      if (child) await ended(child)
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+test('a check for a person is told from a chat about such checks', onWindows, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'm365-block-'))
+  // A window with a chat message (a group with a message id) and the controls of `spec`.
+  writeFileSync(
+    join(dir, 'window.ps1'),
+    `param([string]$Title, [string]$Ready, [string]$Inside, [string]$Outside, [string]$Frame)
+Add-Type -AssemblyName PresentationFramework
+function Set-Id($control, $id) { [System.Windows.Automation.AutomationProperties]::SetAutomationId($control, $id) }
+$inner = New-Object System.Windows.Controls.StackPanel
+foreach ($type in 'CheckBox', 'Button') { [void]$inner.Children.Add((New-Object "System.Windows.Controls.$type" -Property @{ Content = $Inside })) }
+$link = New-Object System.Windows.Documents.Hyperlink (New-Object System.Windows.Documents.Run $Inside)
+$text = New-Object System.Windows.Controls.TextBlock
+[void]$text.Inlines.Add($link)
+[void]$inner.Children.Add($text)
+if ($Frame) {
+  # A page of its own inside the message, as the frame of a check is.
+  $page = New-Object System.Windows.Controls.FlowDocumentScrollViewer
+  [System.Windows.Automation.AutomationProperties]::SetName($page, $Frame)
+  [void]$inner.Children.Add($page)
+}
+$message = New-Object System.Windows.Controls.GroupBox -Property @{ Header = 'message'; Content = $inner }
+Set-Id $message 'copilot-message-1_'
+$chats = New-Object System.Windows.Controls.ListBox
+[void]$chats.Items.Add((New-Object System.Windows.Controls.Button -Property @{ Content = $Inside }))
+$all = New-Object System.Windows.Controls.StackPanel
+# The driver waits for a message box before it looks around.
+$box = New-Object System.Windows.Controls.TextBox
+[System.Windows.Automation.AutomationProperties]::SetName($box, 'Message')
+[void]$all.Children.Add($box)
+foreach ($part in $message, $chats, (New-Object System.Windows.Controls.Button -Property @{ Content = $Inside }), (New-Object System.Windows.Controls.CheckBox -Property @{ Content = $Outside })) { [void]$all.Children.Add($part) }
+$window = New-Object System.Windows.Window -Property @{ Title = $Title; Content = $all; Width = 300; Height = 300; Left = -4000; Top = -4000; ShowInTaskbar = $false; ShowActivated = $false; WindowStartupLocation = 'Manual' }
+$window.Add_ContentRendered({ [System.IO.File]::WriteAllText($Ready, 'ready') })
+$timer = New-Object System.Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(60) }
+$timer.Add_Tick({ $window.Close() })
+$timer.Start()
+[void]$window.ShowDialog()
+`
+  )
+  const look = async (name, inside, outside, frame) => {
+    const title = `m365-block-${name}-${process.pid}`
+    const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(dir, 'window.ps1'), '-Title', title, '-Ready', join(dir, name), '-Inside', inside, '-Outside', outside, '-Frame', frame], { stdio: 'ignore', windowsHide: true })
+    const ended = new Promise((done) => child.once('exit', done))
+    try {
+      for (let i = 0; i < 300 && !existsSync(join(dir, name)); i++) await new Promise((r) => setTimeout(r, 100))
+      const patterns = { ...loadConfig({}).patterns, window: `^${title}$` }
+      return await createDriver({ driver: '' })({ action: 'inspect', patterns, prompt: '', wait: false }, 60_000)
+    } finally {
+      child.kill()
+      await ended
+    }
+  }
+  try {
+    // One after the other: a window that opens or closes disturbs the look at another.
+    const chat = await look('chat', 'hCaptcha docs', 'other', 'other')
+    const check = await look('check', 'hCaptcha docs', 'hCaptcha', 'other')
+    const frame = await look('frame', 'hCaptcha docs', 'other', 'hCaptcha widget')
+    assert.equal(chat.replies, 1)
+    assert.ok(chat.elements.some((e) => e.name === 'hCaptcha docs'), JSON.stringify(chat.elements))
+    assert.equal(chat.blocked, '')
+    assert.equal(check.blocked, 'hCaptcha')
+    assert.equal(frame.blocked, 'hCaptcha widget')
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+test('the driver knows the address of the screen, and no other page', async () => {
+  const [, pattern] = /\$OwnScreen = '([^']+)'/.exec(readFileSync(UIA_SCRIPT, 'utf8'))
+  const own = new RegExp(pattern, 'i')
+  const screen = createScreen({ engine: {}, config: loadConfig({}), uiDir: join(dirname(UIA_SCRIPT), 'ui') })
+  try {
+    assert.match((await screen.ensureServer()).url, own)
+  } finally {
+    screen.close()
+  }
+  for (const url of ['https://m365.cloud.microsoft/chat', 'https://example.com/?u=http://127.0.0.1:1/m365/', 'http://127.0.0.1:3000/other/']) assert.doesNotMatch(url, own)
 })
 
 // ------------------------------------------------- both commands, on the real window's shape

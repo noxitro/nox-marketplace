@@ -21,7 +21,8 @@ sock="m365-smoke-$$"
 tm() { tmux -L "$sock" "$@"; }
 cleanup() {
   tm kill-server 2>/dev/null || true
-  rm -rf "$work"
+  # The CLI can still be writing its logs; what is left there is no reason to fail.
+  rm -rf "$work" || true
 }
 trap cleanup EXIT
 
@@ -33,14 +34,6 @@ fail() {
   echo "----- logs -----"
   tail -n 40 "$COPILOT_HOME"/logs/*.log 2>/dev/null || true
   exit 1
-}
-# wait_for <fixed text> <seconds>
-wait_for() {
-  local end=$((SECONDS + $2))
-  until screen | grep -qF -- "$1"; do
-    ((SECONDS < end)) || fail "timed out after $2 s waiting for: $1"
-    sleep 1
-  done
 }
 # Type a command, then press Enter separately: an Enter that arrives with the text can be
 # taken by the input box's completion list instead of submitting.
@@ -73,19 +66,36 @@ done
 tm send-keys -t cli Enter
 
 echo "== wait for the extension"
+# The CLI asks before it launches an extension. The first choice allows this run only, and is
+# given once, to this extension and no other.
+launch='Launch extension "plugin:m365:m365"?'
+asked=
 end=$((SECONDS + 90))
 until grep -lF 'm365/extension.mjs' "$COPILOT_HOME"/logs/*.log 2>/dev/null | xargs -r grep -qF '=== ready ==='; do
+  if [[ -z "$asked" ]] && screen | grep -qF "$launch" && screen | grep -qE '❯ 1\. Yes *│?$'; then
+    asked=1
+    tm send-keys -t cli Enter
+  fi
   ((SECONDS < end)) || fail 'the m365 extension did not report ready'
   sleep 1
 done
 
 echo "== /m365 opens the screen"
-# The CLI has no canvas panel and the runner no browser to open (M365_COPILOT_BROWSER=0), so
-# the extension prints the screen's URL instead.
+# A CLI with canvases opens the screen as one. Without a desktop it shows a link instead, with
+# the address inside the link and not on the screen (hence -e). A CLI without canvases leaves it
+# to the extension, which prints the address (there is no browser: M365_COPILOT_BROWSER=0).
+screen_url() {
+  tm capture-pane -t cli -p -e -J -S -400 2>/dev/null | tr -d '\n' |
+    grep -oE 'http://127\.0\.0\.1:[0-9]+/m365/[A-Za-z0-9_-]+/' | head -n 1 || true
+}
 run '/m365 smoke-test-question'
-wait_for '画面を自動で開けませんでした' 30
-url=$(screen | tr -d '\n' | grep -oE 'http://127\.0\.0\.1:[0-9]+/m365/[A-Za-z0-9_-]+/' | head -n 1)
-[[ -n "$url" ]] || fail 'no screen URL was printed'
+url=
+end=$((SECONDS + 30))
+until [[ -n "$url" ]]; do
+  ((SECONDS < end)) || fail '/m365 gave no address of the screen'
+  sleep 1
+  url=$(screen_url)
+done
 
 echo "== the screen answers, and shows what would be sent"
 curl -fsS "$url" | grep -qF '<textarea id="question"' || fail 'the screen page did not load'

@@ -2,7 +2,7 @@
 // it, and the wait for the user to pause before the window is brought to the front.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -13,11 +13,13 @@ import { listTextFiles } from '../shared/extensions/m365/lib/attachments.mjs'
 import { CANVAS_ID, createOpenCommand } from '../shared/extensions/m365/lib/command.mjs'
 import { runProcess } from '../shared/extensions/m365/lib/driver.mjs'
 import { Stop, createEngine } from '../shared/extensions/m365/lib/engine.mjs'
-import { REPLY_PREFIX } from '../shared/extensions/m365/lib/history.mjs'
+import { DEFAULT_INSTRUCTION, composeHandoff, fileContent, parseHandoff } from '../shared/extensions/m365/lib/handoff.mjs'
+import { REPLY_PREFIX, extractTurns } from '../shared/extensions/m365/lib/history.mjs'
 import { browserCommand, hideToken, joinWithCanvas, loadSdk } from '../shared/extensions/m365/lib/host.mjs'
 import { loadConfig, normalizeRequest } from '../shared/extensions/m365/lib/options.mjs'
 import { createScreen } from '../shared/extensions/m365/lib/screen.mjs'
 import { HEADERS, startServer } from '../shared/extensions/m365/lib/server.mjs'
+import { DEFAULT_PROFILE, attachLines, modeOptions, questionHint, restoreDraft, saveName, savedProfile, scrollTarget, settingChips, withPending } from '../shared/extensions/m365/ui/logic.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const UI_DIR = join(here, '..', 'shared', 'extensions', 'm365', 'ui')
@@ -65,10 +67,14 @@ test('normalizeRequest keeps the known fields, with the types the engine expects
     files: ['a.md', 'b.md'],
     newChat: false,
     context: 'delta',
+    history: false,
     historyFile: false,
+    diff: undefined,
     noLog: true,
   })
   assert.equal(normalizeRequest({ profile: '' }).profile, '')
+  assert.equal(normalizeRequest({ diff: false }).diff, false)
+  assert.equal(normalizeRequest({ diff: 'yes' }).diff, undefined)
   assert.equal(normalizeRequest({ context: 'none' }).context, 'none')
   assert.equal(normalizeRequest().question, '')
 })
@@ -346,7 +352,7 @@ test('the screen streams entries, and hands a question from /m365 to the first p
     const ask = await http(`${url}api/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: 'q', plain: true }) })
     assert.equal(ask.status, 200)
     assert.equal(JSON.parse(ask.body).entry.question, 'q')
-    const empty = await http(`${url}api/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: '' }) })
+    const empty = await http(`${url}api/ask`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: '', plain: true }) })
     assert.equal(empty.status, 400)
     assert.equal(JSON.parse(empty.body).error, '質問を入力してください。')
     // Only a refusal because of the question in progress is a conflict.
@@ -473,5 +479,233 @@ test('extension.mjs registers /m365 and its canvas, in the source and in the shi
     assert.ok(out.logs[0].message.includes('canvas') && out.logs[0].level === 'warning', JSON.stringify(out.logs))
     assert.equal(out.logs.at(-1).level, 'error')
     assert.ok(out.logs.at(-1).message.includes('http://127.0.0.1:'))
+  }
+})
+
+// ------------------------------------------------------------------ what to do with a reply
+
+/** An engine with one answered question, working in a folder of its own. */
+async function answeredEngine({ events = [], send = async () => 'id' } = {}) {
+  const base = mkdtempSync(join(tmpdir(), 'm365-save-'))
+  const sent = []
+  const session = {
+    getEvents: async () => [{ type: 'session.start', data: { context: { cwd: base } } }, ...events],
+    log: async () => {},
+    send: async (options) => (sent.push(options), send(options)),
+  }
+  let now = 0
+  const engine = createEngine({
+    session,
+    call: simpleWindow().call,
+    config: loadConfig({}),
+    env: { COPILOT_HOME: '/nowhere-home' },
+    cwd: '/nowhere',
+    clock: { now: () => now, sleep: async (ms) => void (now += ms) },
+  })
+  const entry = await engine.ask({ question: 'q', plain: true }).done
+  assert.equal(entry.stage, 'done', entry.error)
+  return { engine, base, sent, entry }
+}
+
+test('a reply is saved under the working folder; an existing file only when told to overwrite', async () => {
+  const { engine, base, entry } = await answeredEngine()
+  try {
+    assert.deepEqual(await engine.save({ id: entry.id, path: 'docs/new/a.md' }), { saved: true, path: 'docs/new/a.md' })
+    const file = join(base, 'docs', 'new', 'a.md')
+    assert.equal(readFileSync(file, 'utf8'), 'こたえ\n')
+    assert.equal(engine.entries()[0].savedTo, 'docs/new/a.md')
+
+    writeFileSync(file, 'mine')
+    assert.deepEqual(await engine.save({ id: entry.id, path: 'docs/new/a.md' }), { exists: true, path: 'docs/new/a.md' })
+    assert.equal(readFileSync(file, 'utf8'), 'mine')
+    assert.equal((await engine.save({ id: entry.id, path: 'docs/new/a.md', overwrite: true })).saved, true)
+    assert.equal(readFileSync(file, 'utf8'), 'こたえ\n')
+    await assert.rejects(engine.save({ id: 99, path: 'b.md' }), Stop)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('a reply is never saved outside the working folder, into .git, or over a folder', async () => {
+  const { engine, base, entry } = await answeredEngine()
+  const outside = mkdtempSync(join(tmpdir(), 'm365-outside-'))
+  try {
+    mkdirSync(join(base, 'dir'))
+    // A junction needs no privilege on Windows; elsewhere the type is ignored.
+    symlinkSync(outside, join(base, 'link'), 'junction')
+    const bad = ['', '  ', '../x.md', 'a/../../x.md', '..\\x.md', '/x.md', 'C:\\x.md', 'C:x.md', 'a.md:stream', '.git/config', '.GIT/hooks/x', 'a/.git/x', '.git./x', 'nul', 'con.txt', 'dir', 'dir/', 'link/x.md', 'link/new/x.md', 'a\u0000b']
+    for (const path of bad) await assert.rejects(engine.save({ id: entry.id, path, overwrite: true }), Stop, JSON.stringify(path))
+    assert.deepEqual(readdirSync(outside), [])
+    assert.deepEqual(readdirSync(base).sort(), ['dir', 'link'])
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('a reply that is one code block is saved without its fence; a mixed one as it is', () => {
+  assert.equal(fileContent('```json\n{\n  "a": 1\n}\n```'), '{\n  "a": 1\n}\n')
+  assert.equal(fileContent('前\n```js\nx\n```'), '前\n```js\nx\n```\n')
+  assert.equal(fileContent('```js\nx\n```\nと\n```js\ny\n```'), '```js\nx\n```\nと\n```js\ny\n```\n')
+})
+
+test('handing a reply over sends one message to the session, with what the user kept of it', async () => {
+  const { engine, base, sent, entry } = await answeredEngine()
+  try {
+    assert.equal(sent.length, 0, 'asking does not call the Copilot model')
+    await engine.handOff({ id: entry.id, instruction: '実装して', text: '結論だけ' })
+    assert.equal(sent.length, 1)
+    assert.deepEqual(parseHandoff(sent[0].prompt), { instruction: '実装して', text: '結論だけ' })
+    assert.equal(engine.entries()[0].handedOff, true)
+    await engine.handOff({ id: entry.id, instruction: ' ' })
+    assert.deepEqual(parseHandoff(sent[1].prompt), { instruction: DEFAULT_INSTRUCTION, text: 'こたえ' })
+    await assert.rejects(engine.handOff({ id: entry.id, text: ' ' }), Stop)
+    assert.equal(sent.length, 2)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+  const broken = await answeredEngine({ send: async () => Promise.reject(new Error('gone')) })
+  rmSync(broken.base, { recursive: true, force: true })
+  await assert.rejects(broken.engine.handOff({ id: broken.entry.id }), /渡せませんでした: gone/)
+  assert.equal(broken.engine.entries()[0].handedOff, false)
+})
+
+test('a reply handed over is not repeated in later summaries, unless it is nowhere else', () => {
+  const ask = { id: '1', type: 'session.info', data: { message: '**/m365** 質問' } }
+  const reply = { id: '2', type: 'session.info', data: { message: `${REPLY_PREFIX}\n\n長い返答の結論です` } }
+  const handed = { id: '3', type: 'user.message', data: { content: composeHandoff('実装して', '返答の結論') } }
+  const known = extractTurns([ask, reply, handed]).at(-1)
+  assert.equal(known.role, 'user')
+  assert.ok(known.text.startsWith('実装して') && !known.text.includes('返答の結論'), known.text)
+  assert.ok(extractTurns([handed]).at(-1).text.includes('返答の結論'))
+})
+
+test('the page can save and hand over through its server', async () => {
+  const { engine, base, sent, entry } = await answeredEngine()
+  const screen = createScreen({ engine, config: loadConfig({}), uiDir: UI_DIR })
+  try {
+    const { url } = await screen.ensureServer()
+    const post = (name, body) => http(`${url}api/${name}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    assert.deepEqual(JSON.parse((await post('save', { id: entry.id, path: 'a.md' })).body), { saved: true, path: 'a.md' })
+    const refused = await post('save', { id: entry.id, path: '../a.md' })
+    assert.equal(refused.status, 400)
+    assert.match(JSON.parse(refused.body).error, /作業フォルダの外/)
+    assert.equal((await post('handoff', { id: entry.id, instruction: 'x' })).status, 200)
+    assert.equal(sent.length, 1)
+  } finally {
+    screen.close()
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+// --------------------------------------------------------------- what the page decides
+
+test('a path left in the attach box is attached too, once', () => {
+  assert.deepEqual(withPending(['a.md'], ' docs/b.md '), ['a.md', 'docs/b.md'])
+  assert.deepEqual(withPending(['a.md'], 'a.md'), ['a.md'])
+  assert.deepEqual(withPending(['a.md'], '  '), ['a.md'])
+})
+
+test('every setting that is not the default has a chip; the defaults have none', () => {
+  const defaults = { newChat: false, plain: false, noLog: false, context: 'delta', historyFile: false }
+  assert.deepEqual(settingChips(defaults), [])
+  const ids = (changes) => settingChips({ ...defaults, ...changes }).map((c) => c.id)
+  assert.deepEqual(ids({ newChat: true, plain: true, noLog: true, context: 'full', historyFile: true }), ['new-chat', 'plain', 'no-log', 'context', 'history-file'])
+  // No conversation, so no file of it. That no conversation goes is shown with what goes.
+  assert.deepEqual(ids({ context: 'none', historyFile: true }), [])
+})
+
+test('the modes are listed in their order, the default marked once, "none" last', () => {
+  const profiles = [{ name: 'レビュー', question: 'レビューして', diff: true }, { name: 'review', json: true }, { name: 'default', description: '説明' }]
+  const listed = modeOptions({ defaultProfile: 'default', profiles })
+  assert.deepEqual(
+    listed.map((o) => [o.value, o.label]),
+    [
+      ['レビュー', 'レビュー'],
+      ['review', 'review(JSON)'],
+      [DEFAULT_PROFILE, 'default'],
+      ['', '指示なし'],
+    ]
+  )
+  assert.equal(listed[2].title, '説明 (既定)')
+  assert.equal(listed[0].question, 'レビューして')
+  assert.equal(listed[0].diff, true)
+  // Without a default, "none" is what the default means.
+  assert.deepEqual(modeOptions({ defaultProfile: '', profiles: [] }).map((o) => [o.value, o.label]), [[DEFAULT_PROFILE, '指示なし']])
+  assert.match(modeOptions({ defaultProfile: 'gone', profiles })[0].label, /gone.*見つかりません/)
+  assert.equal(savedProfile('review', listed), 'review')
+  assert.equal(savedProfile('default', listed), DEFAULT_PROFILE)
+  assert.equal(savedProfile(undefined, listed), DEFAULT_PROFILE)
+  // An empty box is fine in a mode with a question of its own, and the box says so.
+  assert.match(questionHint(listed[0]), /レビューして/)
+  assert.match(questionHint(listed[1]), /質問を入力/)
+})
+
+test('what goes with a question is shown with its size, and says when it was cut', () => {
+  const lines = attachLines({
+    history: { on: true, mode: 'full', turns: 12, omitted: 3, chars: 8400, summarized: true, asFile: false },
+    diff: { on: true, available: true, files: 2, chars: 20000, totalChars: 54321, truncated: true, omitted: 1, held: ['.env'] },
+  })
+  assert.deepEqual(
+    lines.map((l) => [l.id, l.on, l.warn]),
+    [
+      ['history', true, true],
+      ['diff', true, true],
+    ]
+  )
+  assert.match(lines[0].text, /会話 12 件・8,400 字・古い 3 件は省略・CLI の要約を含む/)
+  assert.match(lines[1].text, /変更 2 ファイル・20,000 字・切り詰め\(全体 54,321 字\)・1 ファイルは機密を含みうるため載せない/)
+  assert.match(lines[1].title, /M365_COPILOT_DIFF_MAX_CHARS/)
+  // Taken off: each can be put back.
+  const off = attachLines({ history: { on: false }, diff: { on: false } })
+  assert.deepEqual(off.map((l) => [l.text, l.on]), [
+    ['会話: 添えない', false],
+    ['変更: 添えない', false],
+  ])
+  // Nothing to show, and no repository.
+  assert.equal(attachLines({ history: { on: true, mode: 'delta', turns: 0, chars: 0 }, diff: { on: true, available: true, files: 0, omitted: 0, held: [] } })[1].text, '変更: 最後のコミットから変更なし')
+  assert.match(attachLines({ diff: { on: true, available: false, reason: 'git のリポジトリではありません' } })[0].text, /添えられません.*git/)
+  assert.deepEqual(attachLines(null), [])
+  // Without instructions there is no choice about the changes.
+  assert.equal(attachLines({ diff: { on: false, fixed: true } })[0].on, null)
+  // What keeps the question from going comes after what goes, which stays.
+  const wrong = attachLines({ history: { on: false }, diff: { on: false }, problem: '添付できません: x.md\n詳細' })
+  assert.deepEqual(wrong.map((l) => [l.id, l.on, l.warn]), [['history', false, false], ['diff', false, false], ['problem', null, true]])
+  assert.equal(wrong[2].text, '添付できません: x.md')
+})
+
+test('a question put back never replaces what is being written, and its files come with it', async () => {
+  assert.equal(restoreDraft('', '前の質問'), '前の質問')
+  assert.equal(restoreDraft('書きかけ\n', '前の質問'), '書きかけ\n前の質問')
+  const { engine } = engineFor(simpleWindow().call)
+  const entry = await engine.ask({ question: 'q', files: ['none.md'] }).done
+  assert.equal(entry.stage, 'failed')
+  assert.deepEqual(entry.picked, ['none.md'])
+})
+
+test('a reply that fits is shown to its end, a longer one from its first line', () => {
+  assert.equal(scrollTarget({ replyTop: 900, viewport: 400, total: 1200 }), 800)
+  assert.equal(scrollTarget({ replyTop: 900, viewport: 400, total: 3000 }), 888)
+  assert.equal(scrollTarget({ replyTop: Infinity, viewport: 400, total: 3000 }), 2600)
+  assert.equal(scrollTarget({ replyTop: 20, viewport: 400, total: 300 }), 0)
+})
+
+test('the suggested file name comes from the day and the question, and can be saved', async () => {
+  const at = new Date(2026, 0, 2, 12).getTime()
+  const name = (question, reply = 'x') => saveName({ question, at, reply })
+  assert.equal(name('設計の弱いところは?\n2 行目'), '2026-01-02-設計の弱いところは.md')
+  assert.equal(name('@docs/a.md を "要約" して: <b>|*'), '2026-01-02-docs-a.md-を-要約-して-b.md')
+  assert.equal(name('???'), '2026-01-02-返答.md')
+  assert.equal(name('../../x'), '2026-01-02-x.md')
+  assert.equal(name('抽出', '```json\n{}\n```'), '2026-01-02-抽出.json')
+  assert.ok([...name('あ'.repeat(500))].length < 50)
+  const { engine, base, entry } = await answeredEngine()
+  try {
+    for (const q of ['a/b\\c:d*e?f"g<h>i|j. ', 'con', '.git', '改行\n', '😀 絵文字', '…']) {
+      const path = name(q)
+      assert.deepEqual(await engine.save({ id: entry.id, path, overwrite: true }), { saved: true, path }, q)
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true })
   }
 })

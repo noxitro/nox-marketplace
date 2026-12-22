@@ -1,8 +1,9 @@
-// Copilot extension: /m365 opens a screen (a canvas in the GitHub Copilot app, a browser page
-// elsewhere) from which questions go to the Microsoft 365 Copilot desktop window through UI
+// Copilot extension: /m365 opens a screen (a canvas in the GitHub Copilot app and the Copilot
+// CLI, a browser page where the host has none) from which questions go to the Microsoft 365 Copilot desktop window through UI
 // Automation, with a summary of the session's conversation, and the replies come back. The
 // window is brought to the front only once the user has paused at the keyboard and mouse.
-// Everything runs in this process; the Copilot model is not called.
+// Everything runs in this process; the Copilot model is called only when the user hands a reply
+// to it with the button for that.
 
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,6 +24,7 @@ let declared = false
 const sessionView = {
   log: (...args) => session.log(...args),
   getEvents: () => session.getEvents(),
+  send: (options) => session.send(options),
 }
 let screen
 const engine = createEngine({
