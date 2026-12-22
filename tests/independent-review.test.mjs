@@ -34,6 +34,16 @@ test('independent-reviewer gets no edit tool', () => {
   assert.deepEqual(fm.tools, ['read', 'search', 'execute'])
 })
 
+// The documented --prompt command allows only the test command, so anything the agent needs to
+// find its target has to be on Copilot CLI's read-only list. git symbolic-ref is not.
+test('the git commands that pick the target run without a permission', () => {
+  const agent = read(join(root, 'shared', 'agents', 'independent-reviewer.md'))
+  const section = agent.slice(agent.indexOf('## 対象の決め方'), agent.indexOf('## 手順'))
+  const used = new Set([...section.matchAll(/`git ([a-z-]+)/g)].map((m) => m[1]))
+  used.delete('fetch') // named only as something not to do
+  assert.deepEqual([...used].sort(), ['diff', 'log', 'merge-base', 'rev-parse', 'show', 'status'])
+})
+
 test('independent-reviewer prompt stays within the 30,000-character limit', () => {
   const text = read(join(plugin, 'agents', 'independent-reviewer.agent.md'))
   const body = text.slice(text.indexOf('\n---', 3) + 4)

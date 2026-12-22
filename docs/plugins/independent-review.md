@@ -35,6 +35,8 @@ copilot --agent independent-review:independent-reviewer --allow-tool="shell(npm 
 - `--allow-tool="shell(git:*)"` や `--allow-all-tools` のように広く許可すると、`git reset` なども確認なしで動く。
   `--deny-tool` は `--allow-*` より強いので、書き換える git のコマンドは上のように拒否しておく。
 - PR を指定してレビューさせるときに使う `gh pr view` と `gh pr diff` も、読み取りだけなので許可なしで動く。
+  テストまで確かめてほしいときは、先に `gh pr checkout <番号>` でその PR に切り替えておく。別のコードのままだと、
+  手元でのテストは PR の確認に数えず、確かめた必須の指摘が無ければ `判定できない` になる。
 - 引用符は二重引用符にしてある(PowerShell・bash・cmd のどれでも同じに読まれる)。
 
 対象の決め方と、返ってくる結果:
