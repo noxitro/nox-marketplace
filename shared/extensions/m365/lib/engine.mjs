@@ -147,6 +147,7 @@ export function createEngine({
   // the full summary, the safe choice when nobody knows what the window shows.
   const chat = {
     started: false,
+    informed: false, // whether the conversation has gone to this chat at all
     lastSentId: undefined, // newest conversation turn already sent
     instructed: null, // profile whose full instructions this chat has seen
     hwnd: 0, // the window that chat is in
@@ -257,7 +258,7 @@ export function createEngine({
       // The driver presses nothing while a reply is still being written.
       if (opened.generating) throw new Stop(GENERATING)
       // From here the window shows an empty chat, even if the send below fails.
-      if (opened.newChat) Object.assign(chat, { started: false, lastSentId: undefined, instructed: null })
+      if (opened.newChat) Object.assign(chat, { started: false, informed: false, lastSentId: undefined, instructed: null })
       if (opened.focusRestored === false) {
         focusLost = true
         restoreTo = Number.isInteger(opened.previous) ? opened.previous : 0
@@ -269,12 +270,13 @@ export function createEngine({
     const before = await drive('snapshot', { wait: true, release: true })
     // The reply that is still being written would show up as the reply to this question.
     if (before.generating) throw new Stop(GENERATING)
-    if (!fresh && chat.hwnd && pinned && pinned !== chat.hwnd) {
+    if (chat.hwnd && pinned && pinned !== chat.hwnd) {
       // The app was restarted, or another window is the target now: the chat this prompt was
       // written for (a continuation: only what is new, a reminder of the instructions) is not
       // the one on screen.
-      Object.assign(chat, { started: false, lastSentId: undefined, instructed: null, hwnd: 0 })
-      throw new Stop('M365 Copilot のウィンドウが、前回送ったときと別のものに替わっています(アプリを起動し直した場合など)。続きとしては送れないので、何も送っていません。もう一度送ると、新しいチャットとして会話全体の要約を添えて送ります。')
+      Object.assign(chat, { started: false, informed: false, lastSentId: undefined, instructed: null, hwnd: 0 })
+      // One written for a new chat holds everything it needs, wherever it goes.
+      if (!fresh) throw new Stop('M365 Copilot のウィンドウが、前回送ったときと別のものに替わっています(アプリを起動し直した場合など)。続きとしては送れないので、何も送っていません。もう一度送ると、新しいチャットとして会話全体の要約を添えて送ります。')
     }
     // The conversation goes up as a file that exists only for this send.
     let attachDir = ''
@@ -298,7 +300,7 @@ export function createEngine({
       chat.started = true
       chat.hwnd = pinned
       // A send without the conversation must not mark the conversation as delivered.
-      if (mode !== 'raw') chat.lastSentId = newestId
+      if (mode !== 'raw') Object.assign(chat, { informed: true, lastSentId: newestId })
       onSent?.()
       // The send gives the foreground back itself; it is told where to when the new chat
       // could not. Without that, the app is still in front.
@@ -388,6 +390,12 @@ export function createEngine({
     return { dirs, ...loadProfiles(configPaths({ env, root: dirs.root }), undefined, { builtins: BUILTIN_MODES, builtinDefault: BUILTIN_DEFAULT }) }
   }
 
+  /**
+   * planContext()'s mode for a choice of CONTEXT_MODES. "Only what is new" makes sense once the
+   * chat has been given the conversation; until then all of it goes.
+   */
+  const contextFor = (choice, fresh) => (choice === 'none' ? 'raw' : fresh || choice === 'full' || !chat.informed ? 'full' : 'delta')
+
   /** How much of the conversation goes with a question. */
   const historyInfo = (plan, historyFile) => ({
     on: plan.mode !== 'raw',
@@ -409,6 +417,7 @@ export function createEngine({
       files: diff.files.length,
       chars: diff.chars,
       totalChars: diff.totalChars,
+      atLeast: Boolean(diff.atLeast),
       truncated: diff.truncated,
       omitted: diff.omitted.length,
       held: diff.held,
@@ -453,15 +462,15 @@ export function createEngine({
 
     if (req.plain) {
       const fresh = req.newChat || !chat.started
-      const mode = req.context === 'none' ? 'raw' : fresh || req.context === 'full' ? 'full' : 'delta'
+      const mode = contextFor(req.context, fresh)
       const asFile = mode !== 'raw' && req.historyFile
       const plan = planContext(turns, { mode, lastSentId: chat.lastSentId, budget: asFile ? config.historyFileBudget : config.budget, question: req.question })
       const historyFile = asFile ? composeHistoryFile(plan) : ''
       const prompt = composePrompt(req.question, plan, [], { attachedAs: historyFile ? HISTORY_FILE_NAME : undefined })
       const head = [fresh ? '新しいチャット' : 'いまのチャット', '指示なし']
       if (plan.summarized) head.push('CLI の要約を使用')
-      const attach = { history: historyInfo(plan, historyFile), diff: { on: false } }
-      return { prefix: RAW_ASK_PREFIX, question: req.question, prompt, fresh, mode: plan.mode, newestId, historyFile, head, json: null, files: [], attach }
+      const attach = { history: historyInfo(plan, historyFile), diff: { on: false, fixed: true } }
+      return { prefix: RAW_ASK_PREFIX, question: req.question, prompt, fresh, mode: plan.mode, newestId, historyFile, head, json: null, files: [], attach, problem: '' }
     }
 
     const { dirs, profiles: all, defaultProfile, problems } = readProfiles(events)
@@ -481,11 +490,12 @@ export function createEngine({
     const paths = [...req.files, ...named.files].filter((p) => !seen.has(resolve(dirs.cwd, p)) && seen.add(resolve(dirs.cwd, p)))
     const { files, problems: fileProblems } = readAttachments(paths, { base: dirs.cwd, maxChars: config.fileBudget })
     for (const word of named.unknown) fileProblems.push(`${word}: そのファイルはありません`)
-    if (fileProblems.length) throw new Stop(`添付できません。何も送っていません。\n${fileProblems.map((p) => `- ${p}`).join('\n')}`)
+    if (fileProblems.length && !forInfo) throw new Stop(`添付できません。何も送っていません。\n${fileProblems.map((p) => `- ${p}`).join('\n')}`)
 
     const fresh = req.newChat || profile?.newChat || !chat.started
-    const contextMode = req.context !== 'delta' ? req.context : (profile?.context?.mode ?? 'delta')
-    const mode = contextMode === 'none' ? 'raw' : fresh || contextMode === 'full' ? 'full' : 'delta'
+    const asked = req.context !== 'delta' ? req.context : (profile?.context?.mode ?? 'delta')
+    // Put back on the screen, the conversation goes although the profile leaves it out.
+    const mode = contextFor(asked === 'none' && req.context !== 'none' && req.history ? 'delta' : asked, fresh)
     const asFile = mode !== 'raw' && req.historyFile
     const plan = planContext(turns, {
       mode,
@@ -521,6 +531,8 @@ export function createEngine({
       profileName: name ?? '',
       files: files.map((f) => f.path),
       json: profile?.response?.format === 'json' ? profile.response.schema : null,
+      // Shown on the screen while the question is written; a send stops on it (above).
+      problem: fileProblems.length ? `添付できません: ${fileProblems.join('、')}` : '',
       onSent: () => (chat.instructed = key),
       attach: { history: historyInfo(plan, historyFile), diff: diffInfo(wantDiff, diff) },
     }
@@ -534,7 +546,7 @@ export function createEngine({
     const req = normalizeRequest(input)
     try {
       const plan = await compose(req, { forInfo: true })
-      return { ...plan.attach, question: plan.question, chars: [...plan.prompt].length, problem: '' }
+      return { ...plan.attach, question: plan.question, chars: [...plan.prompt].length, problem: plan.problem }
     } catch (error) {
       if (!(error instanceof Stop)) throw error
       return { history: null, diff: null, question: '', chars: 0, problem: error.message }
@@ -584,8 +596,11 @@ export function createEngine({
       newChat: false,
       files: [],
       attach: null,
-      // What was picked on the screen, to give back if the question does not go.
+      // As it was asked on the screen, to give back if the question does not go: `question` and
+      // `newChat` above change to what is really sent (an `@path` loses its `@`, for one).
+      typed: req.question,
       picked: req.files,
+      wantedNewChat: req.newChat,
       stage: 'prepare',
       waitingIdle: false,
       reply: '',

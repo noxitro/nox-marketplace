@@ -190,7 +190,7 @@ button[aria-pressed="true"] { background: var(--ask); border-color: var(--accent
   margin: 6px 0 0;
 }
 
-#save-box, #handoff-box { max-height: 70vh; flex-shrink: 0; margin-bottom: 8px; }
+#preview, #save-box, #handoff-box { max-height: 70vh; flex-shrink: 0; margin-bottom: 8px; }
 .panel-form { display: flex; flex-direction: column; gap: 6px; }
 .panel-form textarea { min-height: 48px; background: var(--bg); }
 .panel-form input { width: 100%; background: var(--bg); }

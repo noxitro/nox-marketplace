@@ -89,7 +89,12 @@ public static long IdleMilliseconds() {
     $Scope = [System.Windows.Automation.TreeScope]
 
     function Get-TopWindows {
-        return $AE::RootElement.FindAll($Scope::Children, [System.Windows.Automation.Condition]::TrueCondition)
+        # The look fails as a whole when another window opens or closes at that moment.
+        for ($i = 0; ; $i++) {
+            try { return $AE::RootElement.FindAll($Scope::Children, [System.Windows.Automation.Condition]::TrueCondition) }
+            catch { if ($i -ge 4) { throw } }
+            Start-Sleep -Milliseconds 100
+        }
     }
 
     # Other windows ("GitHub Copilot", the terminal, browser tabs) also carry "Copilot" in
@@ -297,8 +302,55 @@ public static long IdleMilliseconds() {
         return ''
     }
 
+    # The element around another one, or $null at the top.
+    function Get-Around($el) { return [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($el) }
+
+    # Whether this part of the window shows the chat: a message in it, or the message box. A
+    # page that only asks for a person has neither, whatever else of the app is around it.
+    function Test-ChatPage($root) {
+        if ((Get-Turns $root).Count -gt 0) { return $true }
+        $app = Get-Pattern 'app'
+        if ($app -and ((Find-ById $root $CT::Edit $app).Count -gt 0)) { return $true }
+        return [bool](Find-Input $root)
+    }
+
+    # What an element is whose name fits the block pattern:
+    #   content  part of the chat: the page itself (or a pane around it), named after the open
+    #            chat; a link, a button or a picture on that page (in a message, the list of
+    #            chats, an attached file); a task box in a message
+    #   check    a check that a person is there
+    #   gone     no longer in the window: the page was drawn again meanwhile
+    # An element belongs to the nearest page around it, so what is in the frame of a check
+    # stays a check inside a message too. `pages` remembers the pages looked at.
+    function Get-BlockKind($window, $el, $pages) {
+        $type = $el.Current.ControlType
+        $page = $null
+        $inMessage = $false
+        $reached = $false
+        $ids = @(@((Get-Pattern 'reply'), (Get-Pattern 'user')) | Where-Object { $_ })
+        $at = $el
+        for ($i = 0; $at -and ($i -lt 200); $i++) {
+            if ([System.Windows.Automation.Automation]::Compare($at, $window)) { $reached = $true; break }
+            if (-not $page) {
+                $id = [string]$at.Current.AutomationId
+                if ($id) { foreach ($wanted in $ids) { if ($id -match $wanted) { $inMessage = $true } } }
+                if ($at.Current.ControlType -eq $CT::Document) { $page = $at }
+            }
+            $at = Get-Around $at
+        }
+        if (-not $reached) { return 'gone' }
+        if ($type -eq $CT::Window) { return 'check' }
+        if ($type -eq $CT::CheckBox) { if ($inMessage) { return 'content' } else { return 'check' } }
+        if ($type -eq $CT::Pane) { $page = $el }
+        if (-not $page) { $page = $window }
+        $key = $page.GetRuntimeId() -join '.'
+        if (-not $pages.ContainsKey($key)) { $pages[$key] = Test-ChatPage $page }
+        if ($pages[$key]) { return 'content' }
+        return 'check'
+    }
+
     # A check that a person is there (a "not a robot" box, a verification page). Looked for
-    # in the names of the elements such a check is made of, not in the chat text, so that a
+    # in the names of the elements such a check is made of, not in the chat, so that a
     # question or reply about such checks does not count. Returns the name found, or ''.
     # Nothing here answers the check: the send stops, and the person deals with it in the app.
     function Find-Block($window) {
@@ -310,13 +362,24 @@ public static long IdleMilliseconds() {
         }
         # One walk of the tree for all of them: this runs on every look while a reply is awaited.
         $any = New-Object System.Windows.Automation.OrCondition(, [System.Windows.Automation.Condition[]]$conds)
-        foreach ($el in $window.FindAll($Scope::Descendants, $any)) {
-            try {
-                $name = $el.Current.Name
-                if ($name -and ($name -match $pattern)) { return [string]$name }
-            } catch { }
+        # A reply being written is drawn again all the time. What was gone before it could be
+        # placed is looked for again; if that goes on, it counts: stopping is the safe side.
+        $unplaced = ''
+        for ($look = 0; $look -lt 4; $look++) {
+            if ($look) { Start-Sleep -Milliseconds 150 }
+            $unplaced = ''
+            $pages = @{}
+            foreach ($el in $window.FindAll($Scope::Descendants, $any)) {
+                try { $name = [string]$el.Current.Name } catch { continue }
+                if (-not ($name -and ($name -match $pattern))) { continue }
+                $kind = 'gone'
+                try { $kind = Get-BlockKind $window $el $pages } catch { }
+                if ($kind -eq 'check') { return $name }
+                if ($kind -eq 'gone') { $unplaced = $name }
+            }
+            if (-not $unplaced) { return '' }
         }
-        return ''
+        return $unplaced
     }
 
     # Whether the page has drawn anything a person could press or type into.

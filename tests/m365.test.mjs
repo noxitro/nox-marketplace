@@ -1046,6 +1046,72 @@ if ($Driver) {
   }
 })
 
+test('a check for a person is told from a chat about such checks', onWindows, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'm365-block-'))
+  // A window with a chat message (a group with a message id) and the controls of `spec`.
+  writeFileSync(
+    join(dir, 'window.ps1'),
+    `param([string]$Title, [string]$Ready, [string]$Inside, [string]$Outside, [string]$Frame)
+Add-Type -AssemblyName PresentationFramework
+function Set-Id($control, $id) { [System.Windows.Automation.AutomationProperties]::SetAutomationId($control, $id) }
+$inner = New-Object System.Windows.Controls.StackPanel
+foreach ($type in 'CheckBox', 'Button') { [void]$inner.Children.Add((New-Object "System.Windows.Controls.$type" -Property @{ Content = $Inside })) }
+$link = New-Object System.Windows.Documents.Hyperlink (New-Object System.Windows.Documents.Run $Inside)
+$text = New-Object System.Windows.Controls.TextBlock
+[void]$text.Inlines.Add($link)
+[void]$inner.Children.Add($text)
+if ($Frame) {
+  # A page of its own inside the message, as the frame of a check is.
+  $page = New-Object System.Windows.Controls.FlowDocumentScrollViewer
+  [System.Windows.Automation.AutomationProperties]::SetName($page, $Frame)
+  [void]$inner.Children.Add($page)
+}
+$message = New-Object System.Windows.Controls.GroupBox -Property @{ Header = 'message'; Content = $inner }
+Set-Id $message 'copilot-message-1_'
+$chats = New-Object System.Windows.Controls.ListBox
+[void]$chats.Items.Add((New-Object System.Windows.Controls.Button -Property @{ Content = $Inside }))
+$all = New-Object System.Windows.Controls.StackPanel
+# The driver waits for a message box before it looks around.
+$box = New-Object System.Windows.Controls.TextBox
+[System.Windows.Automation.AutomationProperties]::SetName($box, 'Message')
+[void]$all.Children.Add($box)
+foreach ($part in $message, $chats, (New-Object System.Windows.Controls.Button -Property @{ Content = $Inside }), (New-Object System.Windows.Controls.CheckBox -Property @{ Content = $Outside })) { [void]$all.Children.Add($part) }
+$window = New-Object System.Windows.Window -Property @{ Title = $Title; Content = $all; Width = 300; Height = 300; Left = -4000; Top = -4000; ShowInTaskbar = $false; ShowActivated = $false; WindowStartupLocation = 'Manual' }
+$window.Add_ContentRendered({ [System.IO.File]::WriteAllText($Ready, 'ready') })
+$timer = New-Object System.Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(60) }
+$timer.Add_Tick({ $window.Close() })
+$timer.Start()
+[void]$window.ShowDialog()
+`
+  )
+  const look = async (name, inside, outside, frame) => {
+    const title = `m365-block-${name}-${process.pid}`
+    const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(dir, 'window.ps1'), '-Title', title, '-Ready', join(dir, name), '-Inside', inside, '-Outside', outside, '-Frame', frame], { stdio: 'ignore', windowsHide: true })
+    const ended = new Promise((done) => child.once('exit', done))
+    try {
+      for (let i = 0; i < 300 && !existsSync(join(dir, name)); i++) await new Promise((r) => setTimeout(r, 100))
+      const patterns = { ...loadConfig({}).patterns, window: `^${title}$` }
+      return await createDriver({ driver: '' })({ action: 'inspect', patterns, prompt: '', wait: false }, 60_000)
+    } finally {
+      child.kill()
+      await ended
+    }
+  }
+  try {
+    // One after the other: a window that opens or closes disturbs the look at another.
+    const chat = await look('chat', 'hCaptcha docs', 'other', 'other')
+    const check = await look('check', 'hCaptcha docs', 'hCaptcha', 'other')
+    const frame = await look('frame', 'hCaptcha docs', 'other', 'hCaptcha widget')
+    assert.equal(chat.replies, 1)
+    assert.ok(chat.elements.some((e) => e.name === 'hCaptcha docs'), JSON.stringify(chat.elements))
+    assert.equal(chat.blocked, '')
+    assert.equal(check.blocked, 'hCaptcha')
+    assert.equal(frame.blocked, 'hCaptcha widget')
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
 test('the driver knows the address of the screen, and no other page', async () => {
   const [, pattern] = /\$OwnScreen = '([^']+)'/.exec(readFileSync(UIA_SCRIPT, 'utf8'))
   const own = new RegExp(pattern, 'i')

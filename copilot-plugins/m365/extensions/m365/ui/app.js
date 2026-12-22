@@ -21,6 +21,8 @@ let modes = []
 let mode = DEFAULT_PROFILE
 // Whether the changes go with the question: null leaves it to the mode.
 let diffChoice = null
+// Whether the conversation was put back in a mode that leaves it out.
+let historyChoice = false
 
 async function api(name, body = {}) {
   const res = await fetch(`${base}api/${name}`, {
@@ -72,6 +74,7 @@ function applySettings() {
   const plain = $('plain').checked
   for (const id of ['attach', 'file-input', 'file-add']) $(id).disabled = plain
   for (const input of document.querySelectorAll('#mode-list input')) input.disabled = plain
+  showMode()
   renderChips()
   refreshAttach()
 }
@@ -104,6 +107,7 @@ function request() {
     profile: mode === DEFAULT_PROFILE ? undefined : mode,
     files: now.plain ? [] : files.slice(),
     ...(diffChoice === null ? {} : { diff: diffChoice }),
+    ...(historyChoice ? { history: true } : {}),
   }
 }
 
@@ -146,6 +150,7 @@ function renderChips() {
     const item = chip(path, `${path} を外す`, unused ? 'file unused' : 'file', () => {
       files = files.filter((f) => f !== path)
       renderChips()
+      refreshAttach()
     })
     item.title = unused ? `${path}(「指示を付けない」の間は添付しません)` : path
     return item
@@ -174,6 +179,7 @@ function addFile() {
   files = withPending(files, $('file-input').value)
   $('file-input').value = ''
   renderChips()
+  refreshAttach()
 }
 
 function showAttach(open) {
@@ -211,8 +217,9 @@ function showMode() {
 
 function chooseMode(value) {
   mode = value
-  // Each mode says for itself whether the changes go.
+  // Each mode says for itself what goes.
   diffChoice = null
+  historyChoice = false
   showMode()
   saveOptions()
   refreshAttach()
@@ -242,8 +249,8 @@ async function loadProfiles(saved) {
 let attachTimer = 0
 let attachSeq = 0
 
-/** Ask the extension what would go with the question now, shortly after the last change. */
-function refreshAttach() {
+/** Ask the extension what would go with the question now, `delay` ms after the last change. */
+function refreshAttach(delay = 250) {
   clearTimeout(attachTimer)
   attachTimer = setTimeout(async () => {
     const seq = ++attachSeq
@@ -251,7 +258,7 @@ function refreshAttach() {
       const info = await api('attachments', request())
       if (seq === attachSeq) renderAttach(info)
     } catch {}
-  }, 250)
+  }, delay)
 }
 
 function renderAttach(info) {
@@ -274,15 +281,16 @@ function renderAttach(info) {
       return item
     })
   )
-  const size = info?.chars ? `${info.chars.toLocaleString('ja-JP')} 字` : ''
+  const size = info.chars && !info.problem ? `${info.chars.toLocaleString('ja-JP')} 字` : ''
   $('size').textContent = size
   $('size').title = size ? '送る文面の長さ(会話と変更を含む)' : ''
-  if (info?.problem && !$('plain').checked) $('size').textContent = ''
 }
 
 function toggleAttach(id, on) {
-  if (id === 'history') $('context').value = on ? 'delta' : 'none'
-  else diffChoice = on
+  if (id === 'history') {
+    $('context').value = on ? 'delta' : 'none'
+    historyChoice = on
+  } else diffChoice = on
   renderChips()
   saveOptions()
   refreshAttach()
@@ -374,9 +382,11 @@ function showNotice(text) {
 function putBack(entry) {
   const draft = $('question').value
   closePanels()
-  $('question').value = restoreDraft(draft, entry.question)
+  // What was typed, not what was sent: there an `@path` is a plain name, and attaches nothing.
+  $('question').value = restoreDraft(draft, entry.typed || entry.question)
   for (const path of entry.picked ?? []) files = withPending(files, path)
-  renderChips()
+  // Also draws the chips, and asks again what goes.
+  setNewChat(newChat || Boolean(entry.wantedNewChat))
   showNotice(draft.trim() ? '書きかけの質問の後ろに足しました。' : '')
   $('question').focus()
 }
@@ -448,6 +458,8 @@ async function send(event) {
   const own = $('plain').checked ? '' : chosenMode()?.question
   if (!$('question').value.trim() && !own) return showFormError('質問を入力してください。')
   addFile()
+  // A preview still on its way would cover the box.
+  panels++
   $('send').disabled = true
   try {
     const { entry } = await api('ask', request())
@@ -455,7 +467,6 @@ async function send(event) {
     files = []
     setNewChat(false)
     showNotice('')
-    $('preview').hidden = true
     showAttach(false)
     $('question').focus()
     update(entry, { follow: true })
@@ -472,7 +483,7 @@ function showMenu(open) {
 }
 
 function closePreview() {
-  $('preview').hidden = true
+  closePanels()
   $('menu-button').focus()
 }
 
@@ -481,8 +492,10 @@ async function preview() {
   showMenu(false)
   closePanels()
   addFile()
+  const mine = panels
   try {
     const shown = await api('preview', request())
+    if (mine !== panels) return
     $('preview-meta').textContent = shown.head.join('、')
     $('preview-text').textContent = shown.prompt
     $('preview-file-box').hidden = !shown.historyFile
@@ -491,8 +504,10 @@ async function preview() {
       $('preview-file').textContent = shown.historyFile.text
     }
     $('preview').hidden = false
+    $('composer').hidden = true
     $('preview-close').focus()
   } catch (error) {
+    if (mine !== panels) return
     $('menu-button').focus()
     showFormError(error.message)
   }
@@ -501,9 +516,13 @@ async function preview() {
 // ---------------------------------------------------------------- what to do with a reply
 // These panels sit outside the thread, which is drawn again on every change of an entry.
 
+// Grows whenever the panels change: what arrives for an earlier one leaves the page alone.
+let panels = 0
 let target = null // the entry the open panel is about
 let opener = null // the button that opened it, for the focus to go back to
 let overwrite = '' // the path the user was told exists
+// What was written in the hand-over panel, by entry: the panel can close before it is sent.
+const handoffDrafts = new Map()
 
 // The question box makes room while a panel is open; what was typed in it stays.
 function showPanel(id) {
@@ -513,7 +532,9 @@ function showPanel(id) {
 }
 
 function closePanels() {
+  panels++
   $('composer').hidden = false
+  $('preview').hidden = true
   $('save-box').hidden = true
   $('handoff-box').hidden = true
   target = null
@@ -547,18 +568,22 @@ function openSave(entry, button) {
 async function save(event) {
   event.preventDefault()
   const path = $('save-path').value.trim()
+  const mine = panels
   panelMessage('save-message', '')
   $('save-go').disabled = true
   try {
     const result = await api('save', { id: target, path, overwrite: Boolean(overwrite) && overwrite === path })
-    if (result.exists) {
+    if (mine !== panels) {
+      if (result.exists) showFormError(`${result.path} はすでにあるため、保存していません。`)
+    } else if (result.exists) {
       setOverwrite(path)
       panelMessage('save-message', `${result.path} はすでにあります。上書きするなら「上書きする」を押してください。`)
     } else {
       closePanels()
     }
   } catch (error) {
-    panelMessage('save-message', error.message)
+    if (mine === panels) panelMessage('save-message', error.message)
+    else showFormError(`返答を保存できませんでした: ${error.message}`)
   } finally {
     $('save-go').disabled = false
   }
@@ -572,23 +597,33 @@ function openHandoff(entry, button) {
   closePanels()
   opener = button
   target = entry.id
-  $('handoff-instruction').value = ''
-  $('handoff-text').value = entry.reply
+  const draft = handoffDrafts.get(entry.id)
+  $('handoff-instruction').value = draft?.instruction ?? ''
+  $('handoff-text').value = draft?.text ?? entry.reply
   showHandoffSize()
   panelMessage('handoff-message', '')
   showPanel('handoff-box')
   $('handoff-instruction').focus()
 }
 
+function keepHandoffDraft() {
+  if (target !== null) handoffDrafts.set(target, { instruction: $('handoff-instruction').value, text: $('handoff-text').value })
+  showHandoffSize()
+}
+
 async function handOff(event) {
   event.preventDefault()
+  const id = target
+  const mine = panels
   panelMessage('handoff-message', '')
   $('handoff-go').disabled = true
   try {
-    await api('handoff', { id: target, instruction: $('handoff-instruction').value, text: $('handoff-text').value })
-    closePanels()
+    await api('handoff', { id, instruction: $('handoff-instruction').value, text: $('handoff-text').value })
+    handoffDrafts.delete(id)
+    if (mine === panels) closePanels()
   } catch (error) {
-    panelMessage('handoff-message', error.message)
+    if (mine === panels) panelMessage('handoff-message', error.message)
+    else showFormError(error.message)
   } finally {
     $('handoff-go').disabled = false
   }
@@ -622,6 +657,7 @@ function applyPrefill(prefill) {
   const box = $('question')
   box.value = restoreDraft(box.value, prefill.text)
   showNotice(prefill.notice)
+  refreshAttach()
   box.focus()
 }
 
@@ -671,13 +707,15 @@ $('composer').addEventListener('submit', send)
 $('question').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e)
 })
+// An `@path` in the question is a file that goes with it. Once the typing has paused.
+$('question').addEventListener('input', () => refreshAttach(800))
 $('preview-button').addEventListener('click', preview)
 $('preview-close').addEventListener('click', closePreview)
 $('save-form').addEventListener('submit', save)
 $('save-path').addEventListener('input', () => setOverwrite(''))
 $('save-close').addEventListener('click', closePanels)
 $('handoff-form').addEventListener('submit', handOff)
-$('handoff-text').addEventListener('input', showHandoffSize)
+for (const id of ['handoff-instruction', 'handoff-text']) $(id).addEventListener('input', keepHandoffDraft)
 $('handoff-close').addEventListener('click', closePanels)
 $('new-chat').addEventListener('click', () => setNewChat(!newChat))
 $('file-input').addEventListener('focus', listFiles)
@@ -691,13 +729,13 @@ $('file-add').addEventListener('click', addFile)
 $('attach').addEventListener('click', () => showAttach($('attach-row').hidden))
 for (const id of ['plain', 'no-log', 'context', 'history-file']) {
   $(id).addEventListener('change', () => {
+    if (id === 'context') historyChoice = false
     applySettings()
-    showMode()
     saveOptions()
   })
 }
 // What goes with a question changes as GitHub Copilot works: look again when the page comes back.
-window.addEventListener('focus', refreshAttach)
+window.addEventListener('focus', () => refreshAttach())
 $('menu-button').addEventListener('click', () => showMenu($('menu').hidden))
 document.addEventListener('pointerdown', (e) => {
   if (!$('menu').contains(e.target) && !$('menu-button').contains(e.target)) showMenu(false)

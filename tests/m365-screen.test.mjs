@@ -67,6 +67,7 @@ test('normalizeRequest keeps the known fields, with the types the engine expects
     files: ['a.md', 'b.md'],
     newChat: false,
     context: 'delta',
+    history: false,
     historyFile: false,
     diff: undefined,
     noLog: true,
@@ -665,6 +666,12 @@ test('what goes with a question is shown with its size, and says when it was cut
   assert.equal(attachLines({ history: { on: true, mode: 'delta', turns: 0, chars: 0 }, diff: { on: true, available: true, files: 0, omitted: 0, held: [] } })[1].text, '変更: 最後のコミットから変更なし')
   assert.match(attachLines({ diff: { on: true, available: false, reason: 'git のリポジトリではありません' } })[0].text, /添えられません.*git/)
   assert.deepEqual(attachLines(null), [])
+  // Without instructions there is no choice about the changes.
+  assert.equal(attachLines({ diff: { on: false, fixed: true } })[0].on, null)
+  // What keeps the question from going comes after what goes, which stays.
+  const wrong = attachLines({ history: { on: false }, diff: { on: false }, problem: '添付できません: x.md\n詳細' })
+  assert.deepEqual(wrong.map((l) => [l.id, l.on, l.warn]), [['history', false, false], ['diff', false, false], ['problem', null, true]])
+  assert.equal(wrong[2].text, '添付できません: x.md')
 })
 
 test('a question put back never replaces what is being written, and its files come with it', async () => {

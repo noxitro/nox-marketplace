@@ -13,7 +13,8 @@ export const CONTEXT_MODES = ['delta', 'full', 'none']
  *   profile     profile name; undefined for the default profile, '' for none
  *   files       paths of text files to embed, relative to the session's working directory
  *   newChat     start a new chat in Microsoft 365 Copilot
- *   context     CONTEXT_MODES
+ *   context     CONTEXT_MODES; 'delta' leaves it to the profile, if that says something else
+ *   history     true: the conversation goes also where the profile leaves it out
  *   historyFile attach the conversation as a file instead of putting it in the prompt
  *   diff        put the changes in the working folder (git diff) in the prompt; undefined
  *               leaves it to the mode
@@ -28,6 +29,7 @@ export function normalizeRequest(input = {}) {
     files: Array.isArray(input.files) ? input.files.filter((f) => typeof f === 'string' && f.trim()).map((f) => f.trim()) : [],
     newChat: input.newChat === true,
     context: CONTEXT_MODES.includes(input.context) ? input.context : 'delta',
+    history: input.history === true,
     historyFile: input.historyFile === true,
     // undefined: as the mode says
     diff: typeof input.diff === 'boolean' ? input.diff : undefined,

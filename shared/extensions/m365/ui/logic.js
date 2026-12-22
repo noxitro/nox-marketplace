@@ -56,12 +56,16 @@ export function savedProfile(saved, options) {
   return options.some((o) => o.value === saved) ? saved : DEFAULT_PROFILE
 }
 
+/** How many file names a tooltip lists. */
+const MAX_NAMES = 30
+
 const count = (n) => Number(n ?? 0).toLocaleString('ja-JP')
 
 /**
  * What goes with the question, one line each for the conversation and the changes, from what
  * the extension reported (api/attachments). { id, on, text, title, warn }: `on` says whether
- * it can be taken off (true) or put back (false); null when it can be neither.
+ * it can be taken off (true) or put back (false); null when it can be neither. What keeps the
+ * question from going (`info.problem`) is a line of its own, after them.
  */
 export function attachLines(info) {
   if (!info) return []
@@ -85,24 +89,26 @@ export function attachLines(info) {
   }
   const d = info.diff
   if (d) {
-    if (!d.on) lines.push({ id: 'diff', on: false, text: '変更: 添えない', title: '作業フォルダの変更(git diff)を添えずに送ります', warn: false })
+    if (d.fixed) lines.push({ id: 'diff', on: null, text: '変更: 添えない(「指示を付けない」の間)', title: '', warn: false })
+    else if (!d.on) lines.push({ id: 'diff', on: false, text: '変更: 添えない', title: '作業フォルダの変更(git diff)を添えずに送ります', warn: false })
     else if (!d.available) lines.push({ id: 'diff', on: true, text: `変更: 添えられません(${d.reason || '理由不明'})`, title: '', warn: true })
     else if (!d.files && !d.omitted && !d.held?.length) lines.push({ id: 'diff', on: true, text: '変更: 最後のコミットから変更なし', title: '', warn: false })
     else {
       const parts = [`変更 ${count(d.files)} ファイル・${count(d.chars)} 字`]
-      if (d.truncated) parts.push(`切り詰め(全体 ${count(d.totalChars)} 字)`)
+      if (d.truncated) parts.push(`切り詰め(全体 ${count(d.totalChars)} 字${d.atLeast ? '以上' : ''})`)
       if (d.held?.length) parts.push(`${d.held.length} ファイルは機密を含みうるため載せない`)
       lines.push({
         id: 'diff',
         on: true,
         text: parts.join('・'),
-        title: [d.truncated ? '上限に収まらない部分は省きました。上限は M365_COPILOT_DIFF_MAX_CHARS で変えられます' : '', d.held?.length ? `載せないファイル: ${d.held.join('、')}` : '']
+        title: [d.truncated ? '上限に収まらない部分は省きました。上限は M365_COPILOT_DIFF_MAX_CHARS で変えられます' : '', d.held?.length ? `載せないファイル: ${d.held.slice(0, MAX_NAMES).join('、')}${d.held.length > MAX_NAMES ? `、ほか ${d.held.length - MAX_NAMES} ファイル` : ''}` : '']
           .filter(Boolean)
           .join('\n'),
         warn: Boolean(d.truncated),
       })
     }
   }
+  if (info.problem) lines.push({ id: 'problem', on: null, text: info.problem.split('\n')[0].replace(/[::]$/, ''), title: info.problem, warn: true })
   return lines
 }
 
