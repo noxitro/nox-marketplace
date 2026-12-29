@@ -10,6 +10,12 @@
   },
   "plugins": [
     {
+      "name": "change-guide",
+      "source": "./plugins/change-guide",
+      "description": "変更の内容を自分で理解するための案内をします。全体像、読む順番、知っておくべき判断を説明し、選んだ部分の深掘りと、動作を予想する確認問題もできます。ファイルは変更しません。",
+      "version": "0.1.0"
+    },
+    {
       "name": "direction-check",
       "source": "./plugins/direction-check",
       "description": "作業の途中で、実装が合意した方向からずれていないかを確かめます。会話・計画・差分を突き合わせ、食い違いを選択肢で尋ねます。確認だけの direction-check(ファイルは変更しません)と、答えに沿って軌道修正する direction-fix があります。",
