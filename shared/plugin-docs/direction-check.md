@@ -45,6 +45,7 @@ Claude Code の正式な名前は `/direction-check:direction-check` で、短�
 5. `direction-check` は、決まった方向をまとめて終わる。`direction-fix` は、答えの範囲だけを直して確かめる。
 
 `direction-check` のあとに同じ会話で `direction-fix` を呼ぶと、答えを引き継ぐので、同じ質問には答え直さなくてよい。
+その間に自分で編集した内容は、直す前に読み直して残す。
 
 ## 知っておくこと
 

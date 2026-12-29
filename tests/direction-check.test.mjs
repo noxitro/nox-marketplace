@@ -18,14 +18,16 @@ function read(dir, name) {
 }
 
 test('direction-check: 方向を確かめる手順は、2 つの skill で同じ', () => {
-  const [check, fix] = SKILLS.map((name) => {
-    const { body } = read('plugins', name)
-    const start = body.indexOf('## 方向を確かめる手順')
-    const end = body.indexOf('書かれていたことを伝える。\n', start)
-    assert.ok(start > 0 && end > start, name)
-    return body.slice(start, end)
-  })
-  assert.equal(check, fix)
+  for (const dir of ['plugins', 'copilot-plugins']) {
+    const [check, fix] = SKILLS.map((name) => {
+      const { body } = read(dir, name)
+      const start = body.indexOf('## 方向を確かめる手順')
+      const end = body.indexOf('書かれていたことを伝える。\n', start)
+      assert.ok(start > 0 && end > start, `${dir}: ${name}`)
+      return body.slice(start, end)
+    })
+    assert.equal(check, fix, dir)
+  }
 })
 
 test('direction-check: どちらの skill も、エージェントの判断では呼ばれない', () => {
