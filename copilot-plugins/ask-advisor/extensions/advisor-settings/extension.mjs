@@ -32,17 +32,22 @@ function write(file, text) {
   renameSync(`${target}.tmp`, target)
 }
 
+const settingsText = () => (existsSync(settingsFile) ? readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, '') : '{}')
+// Copilot は、コメントと末尾のカンマが入った settings.json も読む。文字列の中は変えずに、それを取り除く
+const noComments = (text) => text.replace(/("(?:\\.|[^"\\])*")|\/\/.*|\/\*[^]*?\*\//g, (_, string = '') => string)
+const noLastCommas = (text) => text.replace(/("(?:\\.|[^"\\])*")|,(?=\s*[\]}])/g, (_, string = '') => string)
+
 function readSettings() {
-  if (!existsSync(settingsFile)) return {}
   try {
-    return JSON.parse(readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, ''))
+    return JSON.parse(noLastCommas(noComments(settingsText())))
   } catch {
-    throw new Error(`${settingsFile} を読めないので、何も変えていません(コメントが入っていると読めません)。モデルと深さは、/subagents でも変えられます。`)
+    throw new Error(`${settingsFile} を読めないので、何も変えていません。JSON の書き方を確かめてください。`)
   }
 }
 
 function saveAdvisor({ model, effort }) {
   const all = readSettings()
+  if (noComments(settingsText()) !== settingsText()) throw new Error(`${settingsFile} にコメントがあります。書き戻すと消えるので、何も変えていません。消えてもよければ、/subagents で変えられます。`)
   const agents = all.subagents?.agents ?? {}
   // required: 選んだモデルが使えないときに、本体のモデルで代わりをさせない
   const entry = { contextTier: agents[ADVISOR]?.contextTier, model, modelPolicy: 'required', effortLevel: effort }
@@ -50,7 +55,7 @@ function saveAdvisor({ model, effort }) {
 }
 
 function saveWhen(when) {
-  if (when === 'auto') write(autoFile, `---\napplyTo: "**"\n---\n\n${mine('../../skills/ask-advisor/auto.md')}いま動いているモデルが助言役と同じモデルのときも、相談しない。\nask-advisor スキルが使えない所では、この決まりに従わない。\n`)
+  if (when === 'auto') write(autoFile, `---\napplyTo: "**"\n---\n\n${mine('../../skills/ask-advisor/auto.md')}助言役のモデルは、<subagent_model_preferences> に ${ADVISOR} があればそのモデル、無ければ ${inDefinition('model')}。いま動いているモデルがそれと同じときも、相談しない。\nask-advisor スキルが使えない所では、この決まりに従わない。\n`)
   else rmSync(autoFile, { force: true })
 }
 

@@ -7,8 +7,11 @@ import type { AdvisorSettings } from '../types'
 
 const COMMAND = 'advisor-settings' // 同じ名前のスキルをプラグインに置くと、登録を断られる
 const TITLE = '助言役の設定'
+const SKILL = 'ask-advisor:ask-advisor'
 const ADVISOR = 'ask-advisor:advisor'
 const LIMIT = 2 // 1つの依頼で相談できる回数。SKILL.md と auto.md にも同じ数を書いてある
+/** エージェントや別の会話から届く文。助言役の答えは task-notification で、auto mode では peer で届く。 */
+const RELAYED = ['task-notification', 'peer', 'peer-send-message']
 
 type Name = keyof AdvisorSettings
 const NAMES: Name[] = ['when', 'model', 'effort']
@@ -18,7 +21,7 @@ const CHOICES: Record<Name, { title: string; options: { value: string; label: st
     title: '相談するとき',
     options: [
       { value: 'manual', label: '頼んだときだけ', hint: '/ask-advisor と打ったときと、「advisor に相談して」と頼んだときに相談します。' },
-      { value: 'auto', label: '行き詰まったら自動で', hint: '直したはずのものがまだ動かない、同じ失敗が続く、決め手が無い、のどれかに当たると、頼まれなくても相談します。1つの依頼で2回まで。いまのモデルが相談先より弱いときだけ働きます。' },
+      { value: 'auto', label: '行き詰まったら自動で', hint: '直したはずのものがまだ動かない、同じ失敗が続く、決め手が無い、のどれかに当たると、頼まれなくても相談します。1つの依頼で2回まで。相談先より弱いモデルで始めた会話でだけ働きます。' },
     ],
   },
   model: {
@@ -54,7 +57,8 @@ async function save($: EngineInterface, change: Partial<Record<Name, string>>): 
   const next = { ...(await load($)), ...change } as AdvisorSettings
   await $.store.set('settings', next)
   await update($, shown, () => next)
-  await update($, said, () => (change.when ? '保存しました。次に始める会話から効きます。' : '保存しました。次の相談から効きます。'))
+  const since = [change.when && '「相談するとき」は次に始める会話から', (change.model || change.effort) && 'モデルと深さは次の相談から'].filter(Boolean)
+  await update($, said, () => `保存しました。${since.join('、')}効きます。`)
   return next
 }
 
@@ -112,7 +116,8 @@ export const register: Register = on => {
     )
   })
 
-  // 自動のときの決まりを、システムプロンプトに足す。本体が助言役と同じか上のモデルなら、相談しても得が無いので足さない
+  // 自動のときの決まりを、システムプロンプトに足す。本体が助言役と同じか上のモデルなら、相談しても得が無いので足さない。
+  // 会話の途中で /model を変えても、ここはやり直されない
   on('prompt.compose', async ($, e, next) => {
     const made = await next(e)
     const { when, model } = await load($)
@@ -122,16 +127,22 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', ($, e, next) => {
-    if (e.origin.kind !== 'task-notification') asked = 0 // 助言役が答え終わった知らせも、ここを通る
+    if (!RELAYED.includes(e.origin.kind)) asked = 0
     return next(e)
   })
 
-  // 助言役を、設定のモデルと深さで動かす。回数の上限もここで守る
-  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    if (e.subagent_type !== ADVISOR) return next(e)
+  // 考える深さは、スキルの文で伝えて、本体に渡してもらう。フックで呼び出しの引数を書き換えると、auto mode が断ることがある
+  on('skill.prompt', { skill: SKILL }, async ($, e, next) => {
+    const { text } = await next(e)
+    const { effort } = await load($)
+    return { text: text.replace('`effort` に `high` を渡す', `\`effort\` に \`${effort}\` を渡す`) }
+  })
+
+  // 助言役が動き出す直前に、回数の上限を守り、モデルを設定に合わせる。本体がモデルを渡すのは、ユーザーが今回だけ別のモデルを頼んだとき
+  on('agent.spawn', { subagentType: ADVISOR }, async ($, e, next) => {
     if (asked >= LIMIT) return { deny: `助言役への相談は、1つの依頼で${LIMIT}回までです。ここで止めて、分かったことと残った問題をユーザーに報告してください。` }
     asked++
-    const { model, effort } = await load($)
-    return next({ ...e, model, effort })
+    const { model } = await load($)
+    return next({ ...e, model: e.model ?? model })
   })
 }

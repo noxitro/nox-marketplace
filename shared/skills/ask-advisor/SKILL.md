@@ -39,7 +39,8 @@ harness:
 
 助言役 `ask-advisor:advisor` を1回呼び、答えが返るまで待つ。`prompt` には、相談文だけを入れる。
 
-- Claude Code: `Agent` ツールの `subagent_type` に、この名前を渡す。モデルと考える深さは設定で決まるので、指定しない。
+- Claude Code: `Agent` ツールの `subagent_type` に、この名前を渡す。`effort` に `high` を渡す。モデルは設定で決まるので、
+  ユーザーが今回だけ別のモデルを頼んだときのほかは、指定しない。
 - Copilot CLI: `task` ツールの `agent_type` に、この名前を渡す。`mode` は `sync`。考える深さは指定しない。
   - `<subagent_model_preferences>` に `ask-advisor:advisor` があれば、`model` は省く。
   - 無ければ、`model` に `gpt-6.2-sol` を渡す。選べる値に無ければ、呼ばずに、`/advisor-settings` で相談先のモデルを
