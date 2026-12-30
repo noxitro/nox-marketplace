@@ -67,7 +67,7 @@ const summary = (now: AdvisorSettings): string => NAMES.map(name => `${CHOICES[n
 /** 弱い順。知らないモデルは、いちばん弱いものとして扱う。 */
 const strength = (model: string): number => ['haiku', 'sonnet', 'opus', 'fable'].findIndex(name => model.includes(name))
 
-let asked = 0 // いまの依頼で相談した回数
+let request = { asked: 0 } // いまの依頼と、そこで相談した回数。次の依頼が届いたら、新しいものに替える
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -84,7 +84,11 @@ export const register: Register = on => {
       if (!name) return { text: `「${word}」は選べません。選べる値: ${NAMES.map(one => CHOICES[one].options.map(({ value }) => value).join(' | ')).join('、')}`, isTextDisplayOnly: true }
       change[name] = word
     }
-    if (words.length) return { text: `${summary(await save($, change))}\n${await read($, said)}`, isTextDisplayOnly: true }
+    if (words.length) {
+      const lines = [summary(await save($, change)), await read($, said)]
+      if (change.when === 'auto') lines.push(picked('when', 'auto').hint) // 働かない会話もあるので、画面と同じ説明を添える
+      return { text: lines.join('\n'), isTextDisplayOnly: true }
+    }
 
     const now = await load($)
     await update($, shown, () => now)
@@ -129,17 +133,18 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', ($, e, next) => {
-    if (!RELAYED.includes(e.origin.kind)) asked = 0
+    if (!RELAYED.includes(e.origin.kind)) request = { asked: 0 }
     return next(e)
   })
 
   // 助言役が動き出す直前に、回数の上限を守り、モデルを設定に合わせる。本体がモデルを渡すのは、ユーザーが今回だけ別のモデルを頼んだとき
   on('agent.spawn', { subagentType: ADVISOR }, async ($, e, next) => {
-    if (asked >= LIMIT) return { deny: `助言役への相談は、1つの依頼で${LIMIT}回までです。ここで止めて、分かったことと残った問題をユーザーに報告してください。` }
-    asked++ // 並べて呼ばれても数え漏らさないように、待つ前に数える
+    const mine = request // 答えを待つ間に次の依頼が届いても、そちらの回数を変えない
+    if (mine.asked >= LIMIT) return { deny: `助言役への相談は、1つの依頼で${LIMIT}回までです。ここで止めて、分かったことと残った問題をユーザーに報告してください。` }
+    mine.asked++ // 並べて呼ばれても数え漏らさないように、待つ前に数える
     const { model } = await load($)
     const started = await next({ ...e, model: e.model ?? model })
-    if (started.deny !== undefined) asked-- // ほかのプラグインが断って、動かなかった
+    if (started.deny !== undefined) mine.asked-- // ほかのプラグインが断って、動かなかった
     return started
   })
 

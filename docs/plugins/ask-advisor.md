@@ -76,7 +76,7 @@ Copilot CLI で設定の画面を使うには、`/settings experimental on` を 
 - ファイルを直しても、同じテストやコマンドの失敗が 2 回続いた。
 - 進め方の候補が 2 つ以上あり、選び間違えるとやり直しが大きいのに、決め手が無い。
 
-どちらも、モデルが合図に気づいて呼ぶので、当たっても呼ばないことはある。そのときは `/ask-advisor` と打つ。
+モデルが合図に気づいて呼ぶので、当たっても呼ばないことはある。そのときは `/ask-advisor` と打つ。
 
 働かない会話もある。
 
@@ -85,7 +85,8 @@ Copilot CLI で設定の画面を使うには、`/settings experimental on` を 
   `/compact` をするか、新しい会話を始めるまで変わらない。
 - **Claude Code の Team・Enterprise のログインと、組織が設定を管理する PC**: いつも。自分で入れたプラグインは、
   [システムプロンプトに文を足せない](https://code.claude.com/docs/en/plugins/mods/admin#hooks-the-guard-passes-over)。
-  `/ask-advisor` と、相談先のモデル・考える深さの設定は使える。
+  会話の初めに `its prompt.compose hook was skipped` と出ることがあるのは、このことの知らせ。`/ask-advisor` は使える。
+  相談先のモデルと考える深さの設定も、組織がプラグインのフックを止めていなければ効く。
 
 ## 知っておくこと
 
@@ -93,13 +94,20 @@ Copilot CLI で設定の画面を使うには、`/settings experimental on` を 
   相談する利点は小さい。
 - **相談の回数**: Claude Code では、3 回目の相談をプラグインが止める。GitHub Copilot では、2 回までと文で頼んでいるだけ
   なので、超えることがある。
-- **相談先のモデルが使えないとき**: いまのモデルで代わりをせずに、エラーを伝えて止まる。ただし Claude Code の設定で、
-  使えるモデルを絞っていて(`availableModels`)相談先がそこに無いときと、代わりのモデル(`fallbackModel`)を決めてある
-  ときは、止まらずに、ほかのモデルで動くことがある。
-- **Claude Code のほかの設定との関係**: `disableAllHooks` を使うと、このプラグインの設定・自動の相談・回数の上限は働かず、
-  `/ask-advisor` はいつも Opus と標準の深さで相談する。環境変数の `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` と
-  `CLAUDE_CODE_EFFORT_LEVEL` は、`/advisor-settings` で選んだものより優先される。考える深さは、設定の `maxEffortLevel`
-  を超えない。
+- **相談先のモデルが使えないとき**: いまのモデルで代わりをせずに、エラーを伝えて止まる。
+- **選んだものと違うモデルが答えるとき**: Claude Code では、次のときに、止まらずに別のモデルが答えることがある。そのことが
+  伝えられるのは、`fallbackModel` のときだけ。
+  - 代わりのモデル(`fallbackModel`)を決めてあって、相談先が使えない。
+  - 使えるモデルを設定で絞っていて(`availableModels`・`deniedModels`)、相談先がそこから外れる。
+  - 相談の中身が、セキュリティや生物などの安全の判定に当たった。
+    [話題ごとに決まった、前の世代のモデル](https://code.claude.com/docs/en/model-config#automatic-model-fallback)
+    (Opus と Fable でセキュリティなら Opus 4.8)が答える。
+  - 2.1.325 より前の Claude Code で、モデルを `haiku` か `opusplan` にした会話を、plan モードで使っている。
+- **Claude Code のほかの設定との関係**:
+  - フックを止める設定(`disableAllHooks` と、組織が決める `allowManagedModsOnly`・`allowManagedHooksOnly`)があると、
+    設定の画面・自動の相談・回数の上限は働かず、`/ask-advisor` はいつも Opus と標準の深さで相談する。
+  - 環境変数の `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` と `CLAUDE_CODE_EFFORT_LEVEL`、組織が決める `lockedEffortLevel` は、
+    `/advisor-settings` で選んだものより優先される。考える深さは、設定の `maxEffortLevel` を超えない。
 - **自分の API キーで足したモデルを使う Copilot CLI**: 会話をそのモデルで進めていても、相談先は、変えるまで Copilot の
   GPT-6.2 Sol のまま。サインインしていれば AI クレジットを使い、していなければ、使えないと伝えて止まる。
   自分のキーのモデルに相談するなら、先に `/advisor-settings` で選ぶ。

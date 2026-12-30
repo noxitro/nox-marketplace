@@ -27,7 +27,7 @@ const step = async ($: Engine, change: Partial<TurnStepInput> = {}) => {
 }
 
 /** Claude Code の代わりに、プラグインの下で答える。動き出したエージェントのモデルを、順に返す。 */
-function engine(on: On, { kept, env = {}, refused = 0 }: { kept?: Record<string, string>; env?: Record<string, string>; refused?: number } = {}) {
+function engine(on: On, { kept, env = {}, refused = 0, beforeRefusing }: { kept?: Record<string, string>; env?: Record<string, string>; refused?: number; beforeRefusing?: () => Promise<void> } = {}) {
   const models: (string | undefined)[] = []
   mock.store(on, kept ? { settings: kept } : {})
   mock.env(on, env)
@@ -36,8 +36,11 @@ function engine(on: On, { kept, env = {}, refused = 0 }: { kept?: Record<string,
   on('agent.list', () => ({ value: [{ id: 'advisor', type: ASK.subagentType }, { id: 'explorer', type: 'Explore' }] as never }))
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: '元の文', scope: 'shared' }] }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
-  on('agent.spawn', (_, e) => {
-    if (refused-- > 0) return { deny: 'ほかのプラグインが断った' }
+  on('agent.spawn', async (_, e) => {
+    if (refused-- > 0) {
+      await beforeRefusing?.()
+      return { deny: 'ほかのプラグインが断った' }
+    }
     models.push(e.model)
     return { model: 'claude-opus-5-6', agentId: `agent-${models.length}` }
   })
@@ -73,7 +76,7 @@ test('値を続けて書くと、画面を開かずに変わる', async ($, on) 
   await $.agent.spawn(ASK)
   expect([models[0], await step($)]).toEqual(['opus', 'high'])
 
-  expect((await settings($, 'fable medium')).text).toMatch(/Fable[^]*浅め[^]*保存しました。モデルと深さは次の相談から/)
+  expect((await settings($, 'fable medium')).text).toMatch(/Fable[^]*浅め[^]*保存しました。モデルと深さは次の相談から効きます。$/)
   await $.agent.spawn(ASK)
   expect([models[1], await step($)]).toEqual(['fable', 'medium'])
 
@@ -88,7 +91,7 @@ test('自動の決まりは、自動のときに、相談先より弱い本体�
   await settings($, 'manual opus')
   expect(await system($)).toEqual(['元の文'])
 
-  expect((await settings($, 'auto')).text).toMatch(/保存しました。「相談するとき」は次に始める会話から/)
+  expect((await settings($, 'auto')).text).toMatch(/保存しました。「相談するとき」は次に始める会話から[^]*Team・Enterprise のログイン[^]*働きません/)
   expect(await system($, 'claude-sonnet-5-6')).toEqual(['元の文', RULES])
   expect(await system($, 'claude-opus-5-6')).toEqual(['元の文'])
   expect(await system($, 'claude-sonnet-5-6', [])).toEqual(['元の文']) // スキルを呼べない会話
@@ -123,6 +126,20 @@ test('ほかのプラグインが断って動かなかった相談は、数え�
   for (let i = 0; i < 4; i++) await $.agent.spawn(ASK)
   expect(models.length).toBe(2)
   expect((await $.agent.spawn(ASK)).deny).toMatch(/2回まで/)
+})
+
+test('断られる前に次の依頼が届いても、次の依頼で動くのは2回まで', async ($, on) => {
+  let refuse = () => {}
+  let waiting = () => {}
+  const reached = new Promise<void>(done => { waiting = done })
+  const models = engine(on, { refused: 1, beforeRefusing: () => new Promise(done => { refuse = done; waiting() }) })
+  const first = $.agent.spawn(ASK)
+  await reached
+  await submit($)
+  refuse()
+  expect((await first).deny).toMatch(/断った/)
+  for (let i = 0; i < 4; i++) await $.agent.spawn(ASK)
+  expect(models.length).toBe(2)
 })
 
 test('終わった助言役に続きを聞くのも、1回と数える', async ($, on) => {
