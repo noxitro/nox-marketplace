@@ -8,5 +8,12 @@
     "description": "Claude Code 向けの skill・command・agent を配布するマーケットプレイスです。GitHub Copilot CLI 用は .github/plugin/marketplace.json を参照してください。",
     "version": "0.1.0"
   },
-  "plugins": []
+  "plugins": [
+    {
+      "name": "direction-check",
+      "source": "./plugins/direction-check",
+      "description": "作業の途中で、実装が合意した方向からずれていないかを確かめます。会話・計画・差分を突き合わせ、食い違いを選択肢で尋ねます。確認だけの direction-check(ファイルは変更しません)と、答えに沿って軌道修正する direction-fix があります。",
+      "version": "0.1.0"
+    }
+  ]
 }
