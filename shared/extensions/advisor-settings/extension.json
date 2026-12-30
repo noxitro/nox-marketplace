@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "initialization": "module",
+  "canvases": [
+    {
+      "id": "advisor-settings",
+      "displayName": "助言役の設定",
+      "description": "助言役(advisor)に自動で相談するか、相談先のモデル、考える深さを、人が選ぶ画面。"
+    }
+  ],
+  "commands": [
+    {
+      "name": "advisor-settings",
+      "description": "助言役(advisor)の設定: 自動で相談するか・相談先のモデル・考える深さ"
+    }
+  ]
+}

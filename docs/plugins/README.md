@@ -6,6 +6,7 @@
 
 | プラグイン | 対象 | 説明 |
 | --- | --- | --- |
+| [`ask-advisor`](ask-advisor.md) | Claude Code、GitHub Copilot CLI | 安いモデルで進めている作業が行き詰まったとき、より強いモデルの助言役に相談し、答えのとおりに直して確かめる所まで、1 つのコマンドで進める skill。自動で相談するか、相談先のモデル、考える深さは、設定の画面で選べます。 |
 | [`change-guide`](change-guide.md) | Claude Code、GitHub Copilot CLI | 変更の内容を自分で理解するための skill。全体像、読む順番、知っておくべき判断を説明し、深掘りと確認問題も選べます。 |
 | [`code-review`](code-review.md) | GitHub Copilot CLI | 複数の VCS に対応したコードレビュー skill。探索役が挙げた候補を検証役が確かめて報告し、必要なら指摘の適用や PR へのコメント投稿もできます。 |
 | [`direction-check`](direction-check.md) | Claude Code、GitHub Copilot CLI | 作業の途中で、実装が合意した方向からずれていないかを選択肢の質問で確かめる skill。確認だけの `direction-check` と、答えに沿って直す `direction-fix` があります。 |

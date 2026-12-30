@@ -1,0 +1,137 @@
+// 助言役の設定(/advisor-settings)と、その設定を効かせる所。
+// 相談の進め方は skills/ask-advisor/SKILL.md、自動のときの決まりは skills/ask-advisor/auto.md にある(Copilot CLI と同じ文)。
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { AdvisorSettings } from '../types'
+
+const COMMAND = 'advisor-settings' // 同じ名前のスキルをプラグインに置くと、登録を断られる
+const TITLE = '助言役の設定'
+const ADVISOR = 'ask-advisor:advisor'
+const LIMIT = 2 // 1つの依頼で相談できる回数。SKILL.md と auto.md にも同じ数を書いてある
+
+type Name = keyof AdvisorSettings
+const NAMES: Name[] = ['when', 'model', 'effort']
+/** 選べる値。初めの値が既定。 */
+const CHOICES: Record<Name, { title: string; options: { value: string; label: string; hint: string }[] }> = {
+  when: {
+    title: '相談するとき',
+    options: [
+      { value: 'manual', label: '頼んだときだけ', hint: '/ask-advisor と打ったときと、「advisor に相談して」と頼んだときに相談します。' },
+      { value: 'auto', label: '行き詰まったら自動で', hint: '直したはずのものがまだ動かない、同じ失敗が続く、決め手が無い、のどれかに当たると、頼まれなくても相談します。1つの依頼で2回まで。いまのモデルが相談先より弱いときだけ働きます。' },
+    ],
+  },
+  model: {
+    title: '相談先のモデル',
+    options: [
+      { value: 'opus', label: 'Opus', hint: 'ふつうはこれを使います。' },
+      { value: 'fable', label: 'Fable', hint: 'いちばん強いモデルです。使用量も Opus より多くなります。' },
+      { value: 'sonnet', label: 'Sonnet', hint: 'Haiku で作業していて、使用量を抑えたいときに使います。' },
+    ],
+  },
+  effort: {
+    title: '考える深さ',
+    options: [
+      { value: 'high', label: '標準', hint: 'effort: high' },
+      { value: 'medium', label: '浅め(速い)', hint: 'effort: medium' },
+      { value: 'xhigh', label: '深め(時間がかかる)', hint: 'effort: xhigh' },
+    ],
+  },
+}
+
+const shown = atom({ plugin: 'ask-advisor', key: 'settings' } as const, { when: 'manual', model: 'opus', effort: 'high' }, { shape: 'settings-1' })
+const said = atom({ plugin: 'ask-advisor', key: 'said' } as const, '', { shape: 'said-1' })
+
+const picked = (name: Name, value: unknown) => CHOICES[name].options.find(one => one.value === value) ?? CHOICES[name].options[0]!
+
+/** いまの設定。保存していないものと、この版に無い値は、既定にする。 */
+async function load($: EngineInterface): Promise<AdvisorSettings> {
+  const kept = ((await $.store.get('settings')) ?? {}) as Partial<Record<Name, unknown>>
+  return Object.fromEntries(NAMES.map(name => [name, picked(name, kept[name]).value])) as AdvisorSettings
+}
+
+async function save($: EngineInterface, change: Partial<Record<Name, string>>): Promise<AdvisorSettings> {
+  const next = { ...(await load($)), ...change } as AdvisorSettings
+  await $.store.set('settings', next)
+  await update($, shown, () => next)
+  await update($, said, () => (change.when ? '保存しました。次に始める会話から効きます。' : '保存しました。次の相談から効きます。'))
+  return next
+}
+
+const summary = (now: AdvisorSettings): string => NAMES.map(name => `${CHOICES[name].title}: ${picked(name, now[name]).label}`).join(' / ')
+
+/** 弱い順。知らないモデルは、いちばん弱いものとして扱う。 */
+const strength = (model: string): number => ['haiku', 'sonnet', 'opus', 'fable'].findIndex(name => model.includes(name))
+
+let asked = 0 // いまの依頼で相談した回数
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({ name: COMMAND, description: '助言役(advisor)の設定: 自動で相談するか・相談先のモデル・考える深さ', argumentHint: '[auto | manual] [opus | fable | sonnet] [medium | high | xhigh]' })
+    return next(e)
+  })
+
+  // 値を続けて書けば、画面を開かずに変えられる(例: /advisor-settings auto fable)
+  on('command.run', { command: COMMAND }, async ($, e) => {
+    const words = e.args.split(/\s+/).filter(Boolean)
+    const change: Partial<Record<Name, string>> = {}
+    for (const word of words) {
+      const name = NAMES.find(one => CHOICES[one].options.some(({ value }) => value === word))
+      if (!name) return { text: `「${word}」は選べません。選べる値: ${NAMES.map(one => CHOICES[one].options.map(({ value }) => value).join(' | ')).join('、')}`, isTextDisplayOnly: true }
+      change[name] = word
+    }
+    if (words.length) return { text: `${summary(await save($, change))}\n${await read($, said)}`, isTextDisplayOnly: true }
+
+    const now = await load($)
+    await update($, shown, () => now)
+    await update($, said, () => '')
+    // 開いたらすぐ、Tab・矢印・Enter で選べて、Esc で閉じるようにする。rows が無いと、端末では下が切れる
+    const { isPlaced } = await $.ui.open({ id: COMMAND, title: TITLE, focus: true, closeOnEscape: true, rows: 20 })
+    return { text: isPlaced ? '設定を開きました。' : `${summary(now)}\n変えるには、値を続けて書きます(例: /${COMMAND} auto)。`, isTextDisplayOnly: true }
+  })
+
+  on('ui.render', { component: 'Pane', requestId: COMMAND }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const [now, message] = [await read($, shown), await read($, said)]
+    return (
+      <Box flexDirection="column" gap={1}>
+        {NAMES.map(name => (
+          <Box flexDirection="column">
+            <Text bold>{CHOICES[name].title}</Text>
+            <Box gap={1} flexWrap="wrap">
+              {CHOICES[name].options.map(({ value, label }) => (
+                <Button key={`${name}-${value}`} variant={value === now[name] ? 'primary' : 'secondary'} onPress={() => save($, { [name]: value })}>{value === now[name] ? `✓ ${label}` : label}</Button>
+              ))}
+            </Box>
+            <Text dimColor>{picked(name, now[name]).hint}</Text>
+          </Box>
+        ))}
+        {message !== '' && <Text color="suggestion">{message}</Text>}
+        <Text dimColor>{`この PC の Claude Code 全体に効きます。${e.surface === 'terminal' ? 'Tab と Enter で選び、Esc で閉じます。' : ''}`}</Text>
+      </Box>
+    )
+  })
+
+  // 自動のときの決まりを、システムプロンプトに足す。本体が助言役と同じか上のモデルなら、相談しても得が無いので足さない
+  on('prompt.compose', async ($, e, next) => {
+    const made = await next(e)
+    const { when, model } = await load($)
+    if (when !== 'auto' || strength(e.model) >= strength(model) || !e.tools.includes('Skill')) return made
+    const text = await $.fs.read(`${$.plugin.root}/skills/ask-advisor/auto.md`)
+    return { sections: [...made.sections, { id: 'ask-advisor:auto', text, scope: 'session' }] }
+  })
+
+  on('prompt.submit', ($, e, next) => {
+    if (e.origin.kind !== 'task-notification') asked = 0 // 助言役が答え終わった知らせも、ここを通る
+    return next(e)
+  })
+
+  // 助言役を、設定のモデルと深さで動かす。回数の上限もここで守る
+  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    if (e.subagent_type !== ADVISOR) return next(e)
+    if (asked >= LIMIT) return { deny: `助言役への相談は、1つの依頼で${LIMIT}回までです。ここで止めて、分かったことと残った問題をユーザーに報告してください。` }
+    asked++
+    const { model, effort } = await load($)
+    return next({ ...e, model, effort })
+  })
+}

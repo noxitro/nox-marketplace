@@ -69,6 +69,7 @@ shared/                 資産とプラグインの使い方の単一ソース
   agents/<name>.md
   extensions/<name>/    Copilot CLI の拡張。EXTENSION.md(frontmatter と説明)と extension.mjs、その他のファイル
 plugins/<name>/         Claude Code のプラグイン(skills・commands・agents は生成物、.claude-plugin/plugin.json は手書き)
+  hooks/ types/         Claude Code の mod(画面とフック)がある場合。手書き
 copilot-plugins/<name>/ Copilot CLI のプラグイン(skills・agents・extensions は生成物、plugin.json は手書き)
 dist/opencode/          OpenCode 向けの生成物(agent/・command/)
 docs/plugins/           マーケットプレイス定義と shared/plugin-docs/ から生成する使い方
@@ -137,6 +138,16 @@ npm run check
 
 `build` は `plugins/*/{skills,commands,agents}`・`copilot-plugins/*/{skills,agents,extensions}`・`dist/`・`docs/plugins/` を消して作り直す。
 `check` は frontmatter の契約とマーケットプレイスの定義を検査し、生成物が最新かを確かめ、テストを走らせる。
+
+Claude Code の mod(`plugins/<name>/hooks/`)は、Claude Code のコマンドで確かめる。CI では走らない。
+
+```bash
+claude plugin validate plugins/<name>
+```
+
+```bash
+claude plugin test plugins/<name>
+```
 
 ```bash
 npm run smoke

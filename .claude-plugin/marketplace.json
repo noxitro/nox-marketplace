@@ -10,6 +10,11 @@
   },
   "plugins": [
     {
+      "name": "ask-advisor",
+      "source": "./plugins/ask-advisor",
+      "description": "安いモデルで進めている作業が行き詰まったとき、より強いモデルの助言役に相談し、答えのとおりに直して確かめる所まで、1つのコマンド(/ask-advisor)で進めます。/advisor-settings の画面で、自動で相談するか、相談先のモデル、考える深さを選べます。"
+    },
+    {
       "name": "change-guide",
       "source": "./plugins/change-guide",
       "description": "変更の内容を自分で理解するための案内をします。全体像、読む順番、知っておくべき判断を説明し、選んだ部分の深掘りと、動作を予想する確認問題もできます。ファイルは変更しません。"

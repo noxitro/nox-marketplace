@@ -1,2 +1,4 @@
 node_modules/
 __pycache__/
+# Claude Code が、読み込んだ mod のフォルダに書くもの(.claude-plugin/types/ は、中の .gitignore が外す)
+plugins/*/tsconfig.json
