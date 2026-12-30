@@ -88,7 +88,7 @@ test('値を続けて書くと、画面を開かずに変わる', async ($, on) 
 
 test('自動の決まりは、自動のときに、相談先より弱い本体にだけ渡す', async ($, on) => {
   engine(on)
-  await settings($, 'manual opus')
+  expect((await settings($, 'manual opus')).text).toMatch(/「相談するとき」は次に始める会話から、モデルと深さは次の相談から効きます。$/)
   expect(await system($)).toEqual(['元の文'])
 
   expect((await settings($, 'auto')).text).toMatch(/保存しました。「相談するとき」は次に始める会話から[^]*Team・Enterprise のログイン[^]*働きません/)
