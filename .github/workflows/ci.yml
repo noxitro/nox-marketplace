@@ -46,10 +46,9 @@ jobs:
         run: npm run build:check
 
   test:
-    # The m365 extension runs on Windows, under the Node.js that Copilot CLI bundles (24 at
-    # the time of writing). 22 is the oldest Node.js still supported, and the oldest this
-    # repo accepts (package.json engines). Windows is also where the UI Automation driver
-    # tests run; they are skipped elsewhere.
+    # Extensions run on Windows as well as Linux, under the Node.js that Copilot CLI bundles
+    # (24 at the time of writing). 22 is the oldest Node.js still supported, and the oldest
+    # this repo accepts (package.json engines).
     name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -72,8 +71,8 @@ jobs:
         run: npm test
 
   copilot-cli:
-    # Installs the marketplace into the real Copilot CLI (latest release) and runs the m365
-    # commands in its interactive screen, without signing in. It downloads the CLI (about
+    # Installs the marketplace into the real Copilot CLI (latest release) and runs
+    # /export-usage in its interactive screen, without signing in. It downloads the CLI (about
     # 200 MB), so it runs on main, weekly and by hand, not on every pull request.
     name: Copilot CLI smoke test
     if: github.event_name != 'pull_request'

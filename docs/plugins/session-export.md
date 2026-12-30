@@ -12,7 +12,7 @@
 copilot plugin install session-export@nox-marketplace
 ```
 
-m365 と同じく拡張なので、`copilot --experimental` で起動するか、セッションで `/settings experimental on` を実行しておく。
+拡張なので、`copilot --experimental` で起動するか、セッションで `/settings experimental on` を実行しておく。
 
 ```text
 /export [file] [パス]       Copilot CLI の /export file と同じ Markdown に書き出す
