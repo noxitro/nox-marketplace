@@ -9,6 +9,7 @@ const RULES = '助言役への相談の決まり'
 const HAIKU = { model: 'claude-haiku-5-5', promptModel: 'claude-haiku-5-5', surfaces: [], tools: ['Skill', 'Agent'], outputStyle: null, traits: [] } as const
 const ASK = { subagentType: 'ask-advisor:advisor', description: '相談', prompt: '相談文', tool_use_id: 'call', provider: { plugin: 'ask-advisor', tier: 'user' }, parentModel: 'claude-haiku-5-5', background: true, fork: false } as const
 const STEP = { turnId: 'turn', index: 0, model: 'claude-opus-5-6', effort: 'high', messageCount: 1, agentId: 'advisor' } as const
+const AGENTS = [{ id: 'advisor', type: ASK.subagentType }, { id: 'explorer', type: 'Explore' }]
 const PANE = {
   plugin: 'ask-advisor',
   component: 'Pane',
@@ -26,14 +27,14 @@ const step = async ($: Engine, change: Partial<TurnStepInput> = {}) => {
   return sent.done ? sent.value.answer : '答えが続いている'
 }
 
-/** Claude Code の代わりに、プラグインの下で答える。動き出したエージェントのモデルを、順に返す。 */
-function engine(on: On, { kept, env = {}, refused = 0, beforeRefusing }: { kept?: Record<string, string>; env?: Record<string, string>; refused?: number; beforeRefusing?: () => Promise<void> } = {}) {
+/** Claude Code の代わりに、プラグインの下で答える。動き出したエージェントのモデルを、順に返す。agents は、いま動いているもの。 */
+function engine(on: On, { kept, env = {}, refused = 0, beforeRefusing, agents = AGENTS }: { kept?: Record<string, string>; env?: Record<string, string>; refused?: number; beforeRefusing?: () => Promise<void>; agents?: readonly { id: string; type: string }[] } = {}) {
   const models: (string | undefined)[] = []
   mock.store(on, kept ? { settings: kept } : {})
   mock.env(on, env)
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('fs.read', (_, e) => ({ value: /[\\/]skills[\\/]ask-advisor[\\/]auto\.md$/.test(e.path) ? RULES : '' }))
-  on('agent.list', () => ({ value: [{ id: 'advisor', type: ASK.subagentType }, { id: 'explorer', type: 'Explore' }] as never }))
+  on('agent.list', () => ({ value: [...agents] as never }))
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: '元の文', scope: 'shared' }] }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('agent.spawn', async (_, e) => {
@@ -164,4 +165,32 @@ test('今回だけの指定、ほかの設定で決まった深さ、ほかの�
 test('環境変数で決めた深さが先に効く', async ($, on) => {
   engine(on, { kept: { effort: 'xhigh' }, env: { CLAUDE_CODE_EFFORT_LEVEL: 'high' } })
   expect(await step($)).toBe('high')
+})
+
+test('助言役が答えるたびに、答えたモデルを会話に出す', async ($, on) => {
+  const agents = [...AGENTS]
+  const lines: string[] = []
+  engine(on, { agents, env: { CLAUDE_CODE_EFFORT_LEVEL: 'high' } })
+  on('ui.log', (_, e) => {
+    lines.push(e.text)
+    return { value: undefined }
+  })
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  const usage = { model: 'claude-opus-4-8', input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  /** エージェントを1回動かして、終わらせる。終わったものは、一覧から消える。 */
+  const run = async (id: string, reason: 'answer' | 'aborted' = 'answer') => {
+    await step($, { agentId: id })
+    await step($, { agentId: id })
+    const gone = agents.splice(agents.findIndex(one => one.id === id), 1)
+    await $.turn.complete({ turnId: 'turn', agentId: id, reason, answer: '', durationMs: 0, isAborted: reason === 'aborted', usage })
+    agents.push(...gone)
+  }
+
+  await run('advisor')
+  expect(lines).toEqual(['助言役が答えました(モデル: claude-opus-4-8)'])
+  await run('explorer')
+  await run('advisor', 'aborted')
+  expect(lines.length).toBe(1)
+  await run('advisor')
+  expect(lines.length).toBe(2)
 })

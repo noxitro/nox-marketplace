@@ -81,18 +81,28 @@ Copilot CLI で設定の画面を使うには、`/settings experimental on` を 
   会話の初めに `its prompt.compose hook was skipped` と出ることがあるのは、このことの知らせ。`/ask-advisor` は使える。
   相談先のモデルと考える深さの設定も、組織がプラグインのフックを止めていなければ効く。
 
-### 相談先のモデルが使えないとき
+### 答えたモデル
 
-いまのモデルが代わりに答えることはなく、エラーを伝えて止まる。ただし Claude Code では、次のときに、選んだものと違う
-モデルが答えることがある。
+Claude Code では、助言役が答えるたびに、答えたモデルが会話に出る(`claude -p` の答えには付かない)。
 
-| とき | 答えるモデル | 知らせ |
-| --- | --- | --- |
-| 相談先の最新の版だけが、自分のアカウントで使えない | 同じ名前の前の版(Opus 5.6 なら Opus 5.5) | 答えと一緒に伝える |
-| 代わりのモデル(`fallbackModel`)を設定してあって、相談先が混んでいるか、使えない | 設定した代わりのモデル | 答えと一緒に伝える |
-| 使えるモデルを設定で絞っていて(`availableModels`・`deniedModels`)、相談先がそこから外れる | 同じ名前で使ってよい版。無ければ、ふつうは会話のモデル | 端末の下に、英語で少しの間だけ出る |
-| 相談の中身が、セキュリティや生物などの安全の判定に当たった | [話題ごとに決まった、前の世代のモデル](https://code.claude.com/docs/en/model-config#automatic-model-fallback)(Opus と Fable でセキュリティなら Opus 4.8) | 出ない |
-| 2.1.325 より前の Claude Code で、モデルを `haiku` か `opusplan` にした会話を、plan モードで使っている | plan モードのモデル | 出ない |
+```text
+ask-advisor: 助言役が答えました(モデル: claude-opus-5-6)
+```
+
+選んだものと違うモデルが答えることもあるので、この行で確かめる。主な理由は次のとおり。
+
+| 理由 | 答えるモデル |
+| --- | --- |
+| 会話のモデルが、相談先と同じ名前の前の版(Opus 5.5 の会話から、Opus に相談するなど) | 会話と同じ版 |
+| 相談先の最新の版を、自分のアカウントか組織で使えない | 同じ名前で使える、前の版 |
+| 使えるモデルを設定で絞っていて(`availableModels`・`deniedModels`)、相談先がそこから外れる | 同じ名前で使ってよい版。無ければ、ふつうは会話のモデル |
+| 代わりのモデル(`fallbackModel`)を設定してあって、相談先が混んでいるか、使えない | 設定した代わりのモデル(前の版より先) |
+| Fable に使用量クレジットが要るプランで、使うことにまだ同意していない | アカウントの既定のモデル。Fable に相談するには、`/model` で一度 Fable を選んで同意し、元のモデルに戻しておく |
+| 相談の中身が、セキュリティや生物などの安全の判定に当たった | [話題ごとに決まった、前の世代のモデル](https://code.claude.com/docs/en/model-config#automatic-model-fallback)(Opus と Fable でセキュリティなら Opus 4.8) |
+| 2.1.325 より前の Claude Code で、モデルを `haiku` か `opusplan` にした会話を、plan モードで使っている | plan モードのモデル |
+
+使用量の上限に当たったときと、代わりに答えられるモデルも無いときは、エラーを伝えて止まる。GitHub Copilot でも、相談先が
+使えなければ、エラーを伝えて止まる。
 
 ## 知っておくこと
 
@@ -102,7 +112,7 @@ Copilot CLI で設定の画面を使うには、`/settings experimental on` を 
   なので、超えることがある。
 - **Claude Code のほかの設定との関係**:
   - フックを止める設定(`disableAllHooks` と、組織が決める `allowManagedModsOnly`・`allowManagedHooksOnly`)があると、
-    設定の画面・自動の相談・回数の上限は働かず、`/ask-advisor` はいつも Opus と標準の深さで相談する。
+    設定の画面・自動の相談・回数の上限・答えたモデルの表示は働かず、`/ask-advisor` はいつも Opus と標準の深さで相談する。
   - 環境変数の `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` と `CLAUDE_CODE_EFFORT_LEVEL`、組織が決める `lockedEffortLevel`
     (2.1.340 以降)は、`/advisor-settings` で選んだものより優先される。考える深さは、設定の `maxEffortLevel` を超えない。
 - **自分の API キーで足したモデルを使う Copilot CLI**: 会話をそのモデルで進めていても、相談先は、変えるまで Copilot の

@@ -68,6 +68,7 @@ const summary = (now: AdvisorSettings): string => NAMES.map(name => `${CHOICES[n
 const strength = (model: string): number => ['haiku', 'sonnet', 'opus', 'fable'].findIndex(name => model.includes(name))
 
 let request = { asked: 0 } // いまの依頼と、そこで相談した回数。次の依頼が届いたら、新しいものに替える
+const running = new Set<string | undefined>() // 動いている助言役
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -151,8 +152,16 @@ export const register: Register = on => {
   // 助言役の考える深さを、設定に合わせる。定義の high のままのときだけ変えるので、環境変数や、呼び出しで指定された深さが先に効く
   // (呼び出しで high を指定されたときは、定義の high と見分けられないので、設定に合わせる)
   on('turn.step', { agentId: /./ }, async function* ($, e, next) {
+    if (!(await $.agent.list()).some(one => one.id === e.agentId && one.type === ADVISOR)) return yield* next(e)
+    running.add(e.agentId)
     if (e.effort !== DEFINED || (await $.env.get('CLAUDE_CODE_EFFORT_LEVEL'))) return yield* next(e)
-    const isAdvisor = (await $.agent.list()).some(one => one.id === e.agentId && one.type === ADVISOR)
-    return yield* next(isAdvisor ? { ...e, effort: (await load($)).effort } : e)
+    return yield* next({ ...e, effort: (await load($)).effort })
+  })
+
+  // 答えたモデルを、そのたびに会話に出す。選んだものと違うモデルが、何の知らせもなく答えることがあるため。
+  // 終わった助言役は agent.list に残るとは限らないので、動いている間に覚えておいたもので見分ける
+  on('turn.complete', { agentId: /./ }, ($, e, next) => {
+    if (running.delete(e.agentId) && e.reason === 'answer' && e.usage) $.ui.log(`助言役が答えました(モデル: ${e.usage.model})`)
+    return next(e)
   })
 }
