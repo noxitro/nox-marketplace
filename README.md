@@ -21,6 +21,16 @@ claude plugin install <プラグイン名>@nox-marketplace
 
 Claude Code では、プラグインの skill は名前の前にプラグイン名が付く(`/<プラグイン名>:<skill 名>`)。
 
+入れたプラグインを新しくするときは、先にマーケットプレイスの情報を取り直す。次に始めたセッションから効く。
+
+```bash
+claude plugin marketplace update nox-marketplace
+```
+
+```bash
+claude plugin update <プラグイン名>@nox-marketplace
+```
+
 ### GitHub Copilot CLI
 
 ```bash
@@ -33,6 +43,12 @@ copilot plugin install <プラグイン名>@nox-marketplace
 
 Copilot CLI は `.github/plugin/marketplace.json` を `.claude-plugin/marketplace.json` より先に探すので、
 Copilot 向けに生成したプラグイン(`copilot-plugins/`)だけが見える。
+
+入れたプラグインを新しくする。
+
+```bash
+copilot plugin update <プラグイン名>@nox-marketplace
+```
 
 ### OpenCode
 
@@ -101,7 +117,7 @@ harness:                     # 任意。ハーネスごとの上書き
 版の番号(`version`)は、Copilot CLI 用の定義にだけ書き、`package.json` とそろえる。Claude Code 用の定義
 (`plugins/*/.claude-plugin/plugin.json` と、`.claude-plugin/marketplace.json` のプラグインの項目)には書かない。
 Claude Code は、番号が変わるまで、入れてある写しを使い続ける。番号が無ければコミットを版とみなすので、
-マージした変更がそのまま届く。どちらも validate が確かめる。
+マージした変更が次の更新で届く。どちらも validate が確かめる。
 
 ## 開発
 
