@@ -52,12 +52,18 @@ function readJson(rel) {
 
 const pkg = readJson('package.json')
 
+const NO_VERSION = '`version` must be left out - Claude Code delivers no change until the number is raised'
+
 /**
  * One marketplace and the plugin directories it lists. Claude Code reads
  * .claude-plugin/marketplace.json; Copilot CLI looks for .github/plugin/marketplace.json before
  * that file, so the Copilot one keeps Copilot away from the Claude Code build.
+ *
+ * `versioned` says whether its plugins carry a version. Claude Code keeps an installed copy until the
+ * version changes, and takes the commit as the version when there is none. Without a number, every
+ * merged change reaches the people who installed the plugin.
  */
-function checkMarketplace({ file, pluginsDir, manifestOf }) {
+function checkMarketplace({ file, pluginsDir, manifestOf, versioned }) {
   const marketplace = readJson(file)
   if (!marketplace) return
 
@@ -71,7 +77,8 @@ function checkMarketplace({ file, pluginsDir, manifestOf }) {
   for (const entry of marketplace.plugins ?? []) {
     const at = `${file} (plugin \`${entry.name ?? '?'}\`)`
     if (!entry.name) problems.push(`${at}: \`name\` is required`)
-    if (pkg && entry.version && entry.version !== pkg.version)
+    if (!versioned && entry.version) problems.push(`${at}: ${NO_VERSION}`)
+    else if (pkg && entry.version && entry.version !== pkg.version)
       problems.push(`${at}: \`version: ${entry.version}\` does not match package.json \`${pkg.version}\``)
     if (!entry.source) {
       problems.push(`${at}: \`source\` is required`)
@@ -92,7 +99,9 @@ function checkMarketplace({ file, pluginsDir, manifestOf }) {
     if (manifest.name !== entry.name)
       problems.push(`${manifestRel}: \`name: ${manifest.name}\` does not match the marketplace entry \`${entry.name}\``)
     if (!manifest.description) problems.push(`${manifestRel}: \`description\` is required`)
-    if (!manifest.version) problems.push(`${manifestRel}: \`version\` is required`)
+    if (!versioned) {
+      if (manifest.version) problems.push(`${manifestRel}: ${NO_VERSION}`)
+    } else if (!manifest.version) problems.push(`${manifestRel}: \`version\` is required`)
     else if (pkg && manifest.version !== pkg.version)
       problems.push(`${manifestRel}: \`version: ${manifest.version}\` does not match package.json \`${pkg.version}\``)
   }
@@ -116,11 +125,13 @@ checkMarketplace({
   file: '.claude-plugin/marketplace.json',
   pluginsDir: 'plugins',
   manifestOf: (dir) => `${dir}/.claude-plugin/plugin.json`,
+  versioned: false,
 })
 checkMarketplace({
   file: '.github/plugin/marketplace.json',
   pluginsDir: COPILOT_PLUGINS_DIR,
   manifestOf: (dir) => `${dir}/plugin.json`,
+  versioned: true,
 })
 
 // ---------------------------------------------------------------------- report

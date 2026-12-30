@@ -98,6 +98,11 @@ harness:                     # 任意。ハーネスごとの上書き
 プラグインを足したら、定義(`plugin.json`)と両方の `marketplace.json`、使い方の原稿(`shared/plugin-docs/<name>.md`)を同じ変更で直す。
 定義があるのにマーケットプレイスに載っていないプラグインは、validate が落とす。
 
+版の番号(`version`)は、Copilot CLI 用の定義にだけ書き、`package.json` とそろえる。Claude Code 用の定義
+(`plugins/*/.claude-plugin/plugin.json` と、`.claude-plugin/marketplace.json` のプラグインの項目)には書かない。
+Claude Code は、番号が変わるまで、入れてある写しを使い続ける。番号が無ければコミットを版とみなすので、
+マージした変更がそのまま届く。どちらも validate が確かめる。
+
 ## 開発
 
 必要なもの: Node.js 22 以上。
