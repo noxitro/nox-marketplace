@@ -9,5 +9,4 @@
 | [`code-review`](code-review.md) | GitHub Copilot CLI | 複数の VCS に対応したコードレビュー skill。探索役が挙げた候補を検証役が確かめて報告し、必要なら指摘の適用や PR へのコメント投稿もできます。 |
 | [`direction-check`](direction-check.md) | Claude Code、GitHub Copilot CLI | 作業の途中で、実装が合意した方向からずれていないかを選択肢の質問で確かめる skill。確認だけの `direction-check` と、答えに沿って直す `direction-fix` があります。 |
 | [`independent-review`](independent-review.md) | GitHub Copilot CLI | 実装セッションとは別の文脈で差分を読み直し、ビルドとテストを実行して、根拠付きで問題を報告するレビューエージェントです。コードは変更しません。 |
-| [`m365`](m365.md) | GitHub Copilot CLI | セッションの会話と作業フォルダの変更(git diff)を添えて Microsoft 365 Copilot に質問し、返答を画面に表示する Windows 向け拡張です。 |
 | [`session-export`](session-export.md) | GitHub Copilot CLI | Copilot セッションを Markdown に書き出す拡張です。返答ごとのトークンや AI クレジットを含む使用量レポートも出力できます。 |

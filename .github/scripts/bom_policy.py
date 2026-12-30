@@ -4,10 +4,10 @@ noxitro/github-templates の file-format.yml (check-file-format.py) が、既定
 
 このリポジトリのテキストファイルは、PowerShell スクリプトも含めて BOM なしの UTF-8 にする。
 既定の決まりは *.ps1 / *.psm1 / *.psd1 に BOM を求めるが、ここでは採らない。
-m365 のドライバ (shared/extensions/m365/m365-uia.ps1) は ASCII だけで書き、BOM を付けない。
+PowerShell スクリプトは ASCII だけで書き、BOM を付けない。
 Windows PowerShell 5.1 は BOM の無いスクリプトをシステムのコードページで読むが、
-ASCII だけならどのコードページでも同じに読める。ASCII だけであることは
-tests/m365.test.mjs の「ASCII-only」のテストが確かめていて、BOM を付けるとそのテストが落ちる。
+ASCII だけならどのコードページでも同じに読める。ps1 を足すときは、ASCII だけであることを
+確かめるテストも足す。
 .editorconfig の charset もこれと揃えること。
 """
 

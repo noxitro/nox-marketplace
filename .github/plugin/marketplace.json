@@ -28,12 +28,6 @@
       "version": "0.1.0"
     },
     {
-      "name": "m365",
-      "source": "./copilot-plugins/m365",
-      "description": "/m365 で開く画面から質問を Microsoft 365 Copilot のデスクトップアプリに送り、返答を画面に表示します。モード(レビュー・質問・要約)を選んで送ると、会話の要約と作業フォルダの変更(git diff)を自動で添えます。送信は操作が止まった隙に行います。返答はファイルに保存するか、GitHub Copilot に渡せます。Copilot のモデルを呼ぶのは、返答を渡すときだけです。Windows 専用です。",
-      "version": "0.1.0"
-    },
-    {
       "name": "session-export",
       "source": "./copilot-plugins/session-export",
       "description": "/export と /export-usage でセッション記録を Markdown に出力します。使用量つきでは返答ごとのトークンと AI クレジット、役割・モデル別の集計も含めます。モデル呼び出しはありません。組み込みの /export がある Copilot CLI では、そちらが優先されます。",
