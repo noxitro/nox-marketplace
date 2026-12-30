@@ -7,9 +7,9 @@ import type { AdvisorSettings } from '../types'
 
 const COMMAND = 'advisor-settings' // 同じ名前のスキルをプラグインに置くと、登録を断られる
 const TITLE = '助言役の設定'
-const SKILL = 'ask-advisor:ask-advisor'
 const ADVISOR = 'ask-advisor:advisor'
 const LIMIT = 2 // 1つの依頼で相談できる回数。SKILL.md と auto.md にも同じ数を書いてある
+const DEFINED = 'high' // agents/advisor.md に書いてある、考える深さ
 /** エージェントや別の会話から届く文。助言役の答えは task-notification で、auto mode では peer で届く。 */
 const RELAYED = ['task-notification', 'peer', 'peer-send-message']
 
@@ -21,7 +21,7 @@ const CHOICES: Record<Name, { title: string; options: { value: string; label: st
     title: '相談するとき',
     options: [
       { value: 'manual', label: '頼んだときだけ', hint: '/ask-advisor と打ったときと、「advisor に相談して」と頼んだときに相談します。' },
-      { value: 'auto', label: '行き詰まったら自動で', hint: '直したはずのものがまだ動かない、同じ失敗が続く、決め手が無い、のどれかに当たると、頼まれなくても相談します。1つの依頼で2回まで。相談先より弱いモデルで始めた会話でだけ働きます。' },
+      { value: 'auto', label: '行き詰まったら自動で', hint: '直したはずのものがまだ動かない、同じ失敗が続く、決め手が無い、のどれかに当たると、頼まれなくても相談します。1つの依頼で2回まで。相談先より弱いモデルで始めた会話でだけ働きます。Team・Enterprise のログインと、組織が設定を管理する PC では働きません。' },
     ],
   },
   model: {
@@ -117,7 +117,9 @@ export const register: Register = on => {
   })
 
   // 自動のときの決まりを、システムプロンプトに足す。本体が助言役と同じか上のモデルなら、相談しても得が無いので足さない。
-  // 会話の途中で /model を変えても、ここはやり直されない
+  // 会話の途中で /model を変えても、/clear か /compact をするまで、ここはやり直されない。
+  // 組織が管理する Claude Code では、このフックは飛ばされる。prompt.submit で依頼に添えれば飛ばされないが、合図に気づきにくい
+  // (Haiku 5.5 の試しで、最初の依頼のうちに相談したのは、システムプロンプトなら7回中6回、依頼に添えると3回中0回)
   on('prompt.compose', async ($, e, next) => {
     const made = await next(e)
     const { when, model } = await load($)
@@ -131,18 +133,21 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // 考える深さは、スキルの文で伝えて、本体に渡してもらう。フックで呼び出しの引数を書き換えると、auto mode が断ることがある
-  on('skill.prompt', { skill: SKILL }, async ($, e, next) => {
-    const { text } = await next(e)
-    const { effort } = await load($)
-    return { text: text.replace('`effort` に `high` を渡す', `\`effort\` に \`${effort}\` を渡す`) }
-  })
-
   // 助言役が動き出す直前に、回数の上限を守り、モデルを設定に合わせる。本体がモデルを渡すのは、ユーザーが今回だけ別のモデルを頼んだとき
   on('agent.spawn', { subagentType: ADVISOR }, async ($, e, next) => {
     if (asked >= LIMIT) return { deny: `助言役への相談は、1つの依頼で${LIMIT}回までです。ここで止めて、分かったことと残った問題をユーザーに報告してください。` }
-    asked++
+    asked++ // 並べて呼ばれても数え漏らさないように、待つ前に数える
     const { model } = await load($)
-    return next({ ...e, model: e.model ?? model })
+    const started = await next({ ...e, model: e.model ?? model })
+    if (started.deny !== undefined) asked-- // ほかのプラグインが断って、動かなかった
+    return started
+  })
+
+  // 助言役の考える深さを、設定に合わせる。定義の high のままのときだけ変えるので、環境変数や、呼び出しで指定された深さが先に効く
+  // (呼び出しで high を指定されたときは、定義の high と見分けられないので、設定に合わせる)
+  on('turn.step', { agentId: /./ }, async function* ($, e, next) {
+    if (e.effort !== DEFINED || (await $.env.get('CLAUDE_CODE_EFFORT_LEVEL'))) return yield* next(e)
+    const isAdvisor = (await $.agent.list()).some(one => one.id === e.agentId && one.type === ADVISOR)
+    return yield* next(isAdvisor ? { ...e, effort: (await load($)).effort } : e)
   })
 }

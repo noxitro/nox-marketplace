@@ -23,7 +23,7 @@ claude plugin install ask-advisor@nox-marketplace
 copilot plugin install ask-advisor@nox-marketplace
 ```
 
-Claude Code は 2.1.292 以降で使う。
+Claude Code は 2.1.310 以降で使う。
 
 Copilot CLI で設定の画面を使うには、`/settings experimental on` を 1 回打っておく(画面は拡張で動き、CLI の拡張は
 実験機能のため)。相談だけなら要らない。相談先のモデルと考える深さは、組み込みの `/subagents` でも変えられる。
@@ -76,10 +76,16 @@ Copilot CLI で設定の画面を使うには、`/settings experimental on` を 
 - ファイルを直しても、同じテストやコマンドの失敗が 2 回続いた。
 - 進め方の候補が 2 つ以上あり、選び間違えるとやり直しが大きいのに、決め手が無い。
 
-Claude Code では、相談先より弱いモデルで始めた会話でだけ働く。途中で `/model` で変えても、`/clear` するか新しい会話を
-始めるまで変わらない。GitHub Copilot では、いまのモデルが相談先と同じときは相談しない。
-
 どちらも、モデルが合図に気づいて呼ぶので、当たっても呼ばないことはある。そのときは `/ask-advisor` と打つ。
+
+働かない会話もある。
+
+- **GitHub Copilot**: いまのモデルが、相談先と同じとき。
+- **Claude Code**: 会話を始めたときのモデルが、相談先と同じか、それより強いとき。途中で `/model` で変えても、`/clear` か
+  `/compact` をするか、新しい会話を始めるまで変わらない。
+- **Claude Code の Team・Enterprise のログインと、組織が設定を管理する PC**: いつも。自分で入れたプラグインは、
+  [システムプロンプトに文を足せない](https://code.claude.com/docs/en/plugins/mods/admin#hooks-the-guard-passes-over)。
+  `/ask-advisor` と、相談先のモデル・考える深さの設定は使える。
 
 ## 知っておくこと
 
@@ -87,12 +93,13 @@ Claude Code では、相談先より弱いモデルで始めた会話でだけ�
   相談する利点は小さい。
 - **相談の回数**: Claude Code では、3 回目の相談をプラグインが止める。GitHub Copilot では、2 回までと文で頼んでいるだけ
   なので、超えることがある。
-- **相談先のモデルが使えないとき**: いまのモデルで代わりをせずに、エラーを伝えて止まる。ただし Claude Code で、使える
-  モデルを設定(`availableModels`)で絞っていて、相談先がそこに無いときは、止まらずに、いまのモデルなどで動く。
-  相談先は、絞ったモデルの中から選ぶ。
+- **相談先のモデルが使えないとき**: いまのモデルで代わりをせずに、エラーを伝えて止まる。ただし Claude Code の設定で、
+  使えるモデルを絞っていて(`availableModels`)相談先がそこに無いときと、代わりのモデル(`fallbackModel`)を決めてある
+  ときは、止まらずに、ほかのモデルで動くことがある。
 - **Claude Code のほかの設定との関係**: `disableAllHooks` を使うと、このプラグインの設定・自動の相談・回数の上限は働かず、
   `/ask-advisor` はいつも Opus と標準の深さで相談する。環境変数の `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` と
-  `CLAUDE_CODE_EFFORT_LEVEL` は、`/advisor-settings` で選んだものより優先される。
+  `CLAUDE_CODE_EFFORT_LEVEL` は、`/advisor-settings` で選んだものより優先される。考える深さは、設定の `maxEffortLevel`
+  を超えない。
 - **自分の API キーで足したモデルを使う Copilot CLI**: 会話をそのモデルで進めていても、相談先は、変えるまで Copilot の
   GPT-6.2 Sol のまま。サインインしていれば AI クレジットを使い、していなければ、使えないと伝えて止まる。
   自分のキーのモデルに相談するなら、先に `/advisor-settings` で選ぶ。

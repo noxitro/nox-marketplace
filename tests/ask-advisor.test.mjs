@@ -91,10 +91,10 @@ test('コメントのある settings.json は、読めて、書き換えない�
   assert.equal((await (await save({ when: 'manual' })).json()).when, 'manual')
   assert.equal(readFileSync(settingsFile, 'utf8'), text)
 
-  writeFileSync(settingsFile, '{ "home": "a,]", "tabs": [1, 2,], }') // 末尾のカンマだけなら、消えて困るものは無い
+  writeFileSync(settingsFile, '{ "home": "a \\",] // b", "tabs": [1, 2,], }') // 末尾のカンマだけなら、消えて困るものは無い
   assert.equal((await save({ model: 'gpt-6-luna', effort: 'low' })).status, 200)
   const { home, tabs, subagents } = JSON.parse(readFileSync(settingsFile, 'utf8'))
-  assert.deepEqual([home, tabs, subagents.agents['ask-advisor:advisor'].model], ['a,]', [1, 2], 'gpt-6-luna'])
+  assert.deepEqual([home, tabs, subagents.agents['ask-advisor:advisor'].model], ['a ",] // b', [1, 2], 'gpt-6-luna'])
 })
 
 test('壊れた settings.json は、そのまま残して知らせる', async () => {
@@ -124,9 +124,8 @@ test('スキルが渡す既定のモデルは、助言役の定義と同じ', ()
   assert.ok(read('skills/ask-advisor/SKILL.md').includes(`\`model\` に \`${model}\` を渡す`))
 })
 
-test('Claude Code の mod が書き換える文は、スキルにあり、既定の深さは助言役の定義と同じ', () => {
+test('Claude Code の mod が、変えられていないと見なす深さは、助言役の定義と同じ', () => {
   const claude = (path) => readFileSync(new URL(`../plugins/ask-advisor/${path}`, import.meta.url), 'utf8')
-  const [, told, effort] = claude('hooks/register.tsx').match(/text\.replace\('(.+?`(\w+)` を渡す)'/)
-  assert.ok(claude('skills/ask-advisor/SKILL.md').includes(told))
+  const [, effort] = claude('hooks/register.tsx').match(/const DEFINED = '(\w+)'/)
   assert.match(claude('agents/advisor.md'), new RegExp(`^effort: ${effort}$`, 'm'))
 })
