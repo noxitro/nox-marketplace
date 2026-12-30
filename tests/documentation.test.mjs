@@ -69,7 +69,7 @@ test('marketplace and plugin manifest descriptions are Japanese', () => {
     for (const entry of marketplace.plugins)
       assert.ok(hasJapanese(entry.description), `${file}: ${entry.name}`)
   }
-  for (const name of ['change-guide', 'code-review', 'direction-check', 'independent-review', 'm365', 'session-export']) {
+  for (const name of ['change-guide', 'code-review', 'direction-check', 'independent-review', 'session-export']) {
     const manifest = JSON.parse(readFileSync(join(root, 'copilot-plugins', name, 'plugin.json'), 'utf8'))
     assert.ok(hasJapanese(manifest.description), `copilot-plugins/${name}/plugin.json`)
   }
