@@ -96,8 +96,9 @@ ask-advisor: 助言役が答えました(モデル: claude-opus-5-6)
 - 相談先が混んでいるなどで答えられず、代わりに使うと設定したモデル(`fallbackModel`)に替わった。
 - 相談の中身が、セキュリティや生物などの
   [安全の判定](https://code.claude.com/docs/en/model-config#automatic-model-fallback)に当たった。
-- Fable に使用量クレジットが要るプランで、使うことにまだ同意していない。Fable に相談するには、`/model` で一度 Fable を
-  選んで同意し、元のモデルに戻しておく。`claude -p` では、同意を聞かれないまま Fable が答え、使用量クレジットに請求される。
+- Fable に使用量クレジットが要るのに、使うことにまだ同意していない。Fable に相談するには、`/model` で一度 Fable を選んで
+  同意し、元のモデルに戻しておく。`claude -p` のように対話しない使い方では、同意を聞かれないまま Fable が答え、
+  使用量クレジットに請求される。
 - 2.1.325 より前の Claude Code で、モデルを `haiku` か `opusplan` にした会話を、plan モードで使っている。
 
 使用量の上限に当たったときと、代わりに答えられるモデルも無いときは、エラーを伝えて止まる。GitHub Copilot でも、相談先が

@@ -1,5 +1,5 @@
 // 動かし方: claude plugin test plugins/ask-advisor
-import type { On, PromptOrigin, TurnStepInput } from 'claude-code'
+import type { On, PromptOrigin, TurnCompleteReason, TurnStepInput } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
@@ -178,22 +178,25 @@ test('助言役が答えるたびに、答えたモデルを会話に出す', as
   on('turn.complete', (_, e) => ({ text: e.answer }))
   const usage = { model: 'claude-opus-4-8', input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
   const start = (id: string) => step($, { agentId: id })
-  /** 動いているエージェントを終わらせる。終わったものは、一覧から消える。 */
-  const finish = async (id: string, reason: 'answer' | 'aborted' | 'error' = 'answer') => {
+  /** 動いているエージェントを終わらせる。終わったものは、一覧に残るとは限らないので、消しておく。 */
+  const finish = async (id: string, reason: TurnCompleteReason = 'answer') => {
     const gone = agents.splice(agents.findIndex(one => one.id === id), 1)
-    await $.turn.complete({ turnId: 'turn', agentId: id, reason, answer: '', durationMs: 0, isAborted: reason === 'aborted', usage })
+    const end = reason === 'refusal' ? { reason, refusal: { category: null, explanation: null } } : { reason }
+    await $.turn.complete({ turnId: 'turn', agentId: id, ...end, answer: '', durationMs: 0, isAborted: reason === 'aborted', usage })
     agents.push(...gone)
   }
 
-  for (const id of ['advisor', 'second', 'advisor']) await start(id) // 2つを並べて動かす。1つは、リクエストを2回送る
+  for (const id of ['advisor', 'second', 'explorer', 'advisor']) await start(id) // 並べて動かす。1つは、リクエストを2回送る
+  await finish('explorer')
+  expect(lines).toEqual([])
   await finish('second')
   expect(lines).toEqual(['助言役が答えました(モデル: claude-opus-4-8)'])
   await finish('advisor')
   expect(lines.length).toBe(2)
 
-  for (const [id, reason] of [['explorer', 'answer'], ['advisor', 'aborted'], ['advisor', 'error']] as const) {
-    await start(id)
-    await finish(id, reason)
+  for (const reason of ['aborted', 'error', 'refusal'] as const) {
+    await start('advisor')
+    await finish('advisor', reason)
   }
   expect(lines.length).toBe(2)
 
