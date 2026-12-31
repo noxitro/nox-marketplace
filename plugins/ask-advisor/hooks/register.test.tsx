@@ -168,29 +168,36 @@ test('環境変数で決めた深さが先に効く', async ($, on) => {
 })
 
 test('助言役が答えるたびに、答えたモデルを会話に出す', async ($, on) => {
-  const agents = [...AGENTS]
+  const agents = [...AGENTS, { id: 'second', type: ASK.subagentType }]
   const lines: string[] = []
   engine(on, { agents, env: { CLAUDE_CODE_EFFORT_LEVEL: 'high' } })
   on('ui.log', (_, e) => {
-    lines.push(e.text)
+    if (e.to === 'transcript') lines.push(e.text)
     return { value: undefined }
   })
   on('turn.complete', (_, e) => ({ text: e.answer }))
   const usage = { model: 'claude-opus-4-8', input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
-  /** エージェントを1回動かして、終わらせる。終わったものは、一覧から消える。 */
-  const run = async (id: string, reason: 'answer' | 'aborted' = 'answer') => {
-    await step($, { agentId: id })
-    await step($, { agentId: id })
+  const start = (id: string) => step($, { agentId: id })
+  /** 動いているエージェントを終わらせる。終わったものは、一覧から消える。 */
+  const finish = async (id: string, reason: 'answer' | 'aborted' | 'error' = 'answer') => {
     const gone = agents.splice(agents.findIndex(one => one.id === id), 1)
     await $.turn.complete({ turnId: 'turn', agentId: id, reason, answer: '', durationMs: 0, isAborted: reason === 'aborted', usage })
     agents.push(...gone)
   }
 
-  await run('advisor')
+  for (const id of ['advisor', 'second', 'advisor']) await start(id) // 2つを並べて動かす。1つは、リクエストを2回送る
+  await finish('second')
   expect(lines).toEqual(['助言役が答えました(モデル: claude-opus-4-8)'])
-  await run('explorer')
-  await run('advisor', 'aborted')
-  expect(lines.length).toBe(1)
-  await run('advisor')
+  await finish('advisor')
   expect(lines.length).toBe(2)
+
+  for (const [id, reason] of [['explorer', 'answer'], ['advisor', 'aborted'], ['advisor', 'error']] as const) {
+    await start(id)
+    await finish(id, reason)
+  }
+  expect(lines.length).toBe(2)
+
+  await start('advisor')
+  await finish('advisor')
+  expect(lines.length).toBe(3)
 })
