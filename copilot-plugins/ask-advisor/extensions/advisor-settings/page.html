@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>助言役の設定</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.6 system-ui, sans-serif; }
+  body { max-width: 36rem; margin: 0 auto; padding: 1.25rem; }
+  h1 { margin: 0 0 1rem; font-size: 1.25rem; }
+  fieldset, .part { min-width: 0; margin: 0 0 1.25rem; padding: 0; border: 0; }
+  legend, .part > label { display: block; padding: 0; font-weight: 600; }
+  fieldset label { display: flex; gap: .5rem; align-items: baseline; padding: .25rem 0; }
+  select { max-width: 100%; margin: .25rem 0; padding: .25rem .5rem; font: inherit; }
+  small, footer { display: block; color: color-mix(in srgb, CanvasText 70%, Canvas); font-size: .9em; }
+  [role=status] { min-height: 1.6em; margin: 0 0 1.25rem; }
+</style>
+</head>
+<body>
+<h1>助言役の設定</h1>
+<form hidden>
+  <fieldset>
+    <legend>相談するとき</legend>
+    <label><input type="radio" name="when" value="manual"><span>頼んだときだけ<small>/ask-advisor と打ったときと、「advisor に相談して」と頼んだときに相談します。</small></span></label>
+    <label><input type="radio" name="when" value="auto"><span>行き詰まったら自動で<small>直したはずのものがまだ動かない、同じ失敗が続く、決め手が無い、のどれかに当たると、頼まれなくても相談します。1つの依頼で2回まで。いまのモデルが相談先と同じときは、相談しません。</small></span></label>
+  </fieldset>
+  <div class="part">
+    <label for="model">相談先のモデル</label>
+    <select id="model" name="model"></select>
+    <small>いつも使うモデルより強いものを選びます。</small>
+  </div>
+  <fieldset id="efforts">
+    <legend>考える深さ</legend>
+  </fieldset>
+</form>
+<p role="status">読み込んでいます…</p>
+<footer>この PC のどのフォルダで使っても、同じ設定です。モデルと考える深さは、/subagents の画面と同じものです。</footer>
+<script type="module">
+const LABELS = { low: 'ごく浅め(いちばん速い)', medium: '浅め(速い)', high: '標準', xhigh: '深め(時間がかかる)', max: 'いちばん深め' }
+const form = document.forms[0]
+const status = document.querySelector('[role=status]')
+let now
+
+const effortsOf = (id) => now.models.find((one) => one.id === id)?.efforts ?? []
+
+function draw() {
+  form.elements.when.value = now.when
+  const known = now.models.some((one) => one.id === now.model)
+  form.elements.model.replaceChildren(
+    ...(known ? [] : [new Option(`${now.model}(この会話では使えません)`, now.model)]),
+    ...now.models.map((one) => new Option(one.name, one.id)),
+  )
+  form.elements.model.value = now.model
+
+  const box = document.querySelector('#efforts')
+  const focused = box.contains(document.activeElement)
+  box.querySelectorAll('label').forEach((one) => one.remove())
+  box.hidden = !effortsOf(now.model).length
+  for (const value of effortsOf(now.model)) {
+    const label = document.createElement('label')
+    const radio = Object.assign(document.createElement('input'), { type: 'radio', name: 'effort', value, checked: value === now.effort })
+    label.append(radio, LABELS[value] ?? value)
+    box.append(label)
+  }
+  if (focused) box.querySelector(':checked')?.focus()
+  form.hidden = false
+}
+
+async function talk(change) {
+  const answer = await fetch('state', change && { method: 'POST', body: JSON.stringify(change) }).catch(() => null)
+  if (answer?.ok) now = await answer.json()
+  if (now) draw()
+  if (!answer) status.textContent = '保存できません。もう一度 /advisor-settings を打って、開き直してください。'
+  else if (!answer.ok) status.textContent = await answer.text()
+  else status.textContent = !change ? '' : change.when ? '保存しました。次に始める会話から効きます。' : '保存しました。次の相談から効きます。'
+}
+
+form.addEventListener('change', ({ target }) => {
+  if (target.name === 'when') return talk({ when: target.value })
+  const model = form.elements.model.value
+  const efforts = effortsOf(model)
+  const effort = target.name === 'effort' ? target.value : now.effort
+  // 対応していない深さを渡すと、Copilot は黙って別の深さで動かす
+  talk({ model, effort: [effort, 'high', efforts.at(-1)].find((one) => efforts.includes(one)) })
+})
+talk()
+</script>
+</body>
+</html>

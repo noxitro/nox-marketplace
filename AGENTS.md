@@ -29,7 +29,8 @@
 ## 資産とマーケットプレイス
 
 - 編集するのは `shared/` と、手書きの定義(`plugins/*/.claude-plugin/plugin.json`、`copilot-plugins/*/plugin.json`、
-  両方の `marketplace.json`)だけ。生成物は `npm run build` で作り直し、一緒にコミットする。
+  両方の `marketplace.json`)と、Claude Code の mod(`plugins/*/hooks/`・`plugins/*/types/`)だけ。生成物は
+  `npm run build` で作り直し、一緒にコミットする。
 - コミットの前に `npm run check` を通す。
 
 ## ファイル形式: BOM と改行コード

@@ -1,0 +1,14 @@
+{
+  "name": "ask-advisor",
+  "description": "安いモデルで進めている作業が行き詰まったとき、より強いモデルの助言役に相談し、答えのとおりに直して、もとの作業を続ける所まで、1つのコマンド(/ask-advisor)で進めます。/advisor-settings の画面で、自動で相談するか、相談先のモデル、考える深さを選べます。",
+  "version": "0.1.0",
+  "author": {
+    "name": "nitro",
+    "url": "https://github.com/noxitro"
+  },
+  "license": "MIT",
+  "keywords": ["advisor", "second-opinion", "subagent", "cost", "skill"],
+  "skills": "skills",
+  "agents": "agents",
+  "extensions": "extensions"
+}
