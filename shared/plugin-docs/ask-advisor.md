@@ -21,6 +21,10 @@ Claude Code は 2.1.310 以降で使う。
 Copilot CLI で設定の画面を使うには、`/settings experimental on` を 1 回打っておく(画面は拡張で動き、CLI の拡張は
 実験機能のため)。相談だけなら要らない。相談先のモデルと考える深さは、組み込みの `/subagents` でも変えられる。
 
+GitHub Copilot の Pro プランでは、既定の相談先の GPT-6.2 Sol を
+[使えない](https://docs.github.com/en/copilot/reference/ai-models/supported-models)(Pro+ 以上で使える)。
+相談する前に、GPT-6.1 Terra など、一覧に出るモデルを選んでおく。選ばないと、選ぶように伝えて止まる。
+
 ## 使う
 
 | やりたいこと | 打つもの(Claude Code と GitHub Copilot で同じ) |
